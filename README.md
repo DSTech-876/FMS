@@ -36,6 +36,25 @@ python seed.py
 flask run
 ```
 
+## Hosting on a custom port (production)
+`run.sh` serves the app with gunicorn, bound to port `8088` by default:
+```bash
+./run.sh                   # http://0.0.0.0:8088
+FMS_PORT=9000 ./run.sh     # override the port
+```
+It writes the gunicorn master PID to `fms.pid`, used by `update.sh` for
+zero-downtime reloads. Other overridable env vars: `FMS_BIND_HOST`,
+`FMS_WORKERS`, `FMS_PID_FILE`.
+
+## Updating from GitHub
+`update.sh` fast-forwards the deployed checkout to the latest commit on
+`origin/main`, reinstalls dependencies, applies pending migrations, and
+gracefully reloads the running server (via `SIGHUP`) if `fms.pid` is present:
+```bash
+./update.sh
+FMS_BRANCH=develop ./update.sh   # track a different branch
+```
+
 ## Tests
 ```bash
 pytest -q
