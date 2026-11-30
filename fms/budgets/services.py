@@ -1,0 +1,250 @@
+"""Budget lifecycle service.
+
+All financial state changes go through this module so that validation,
+audit logging, and notifications stay consistent and transactional.
+"""
+from __future__ import annotations
+
+from flask import current_app
+
+from ..extensions import db
+from ..models import (
+    BudgetLineItem,
+    BudgetState,
+    BudgetSubmission,
+    DecisionHistory,
+)
+from ..models.budget import ACTIVE_STATES
+from ..rbac import Permission, Role, user_has_permission
+from ..audit import record_audit
+from ..notifications import notify
+
+
+class BudgetError(Exception):
+    """Raised for business-rule violations (duplicate submission, invalid
+    state transition, failed validation, etc.)."""
+
+    def __init__(self, message: str, *, status_code: int = 400, errors=None):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.errors = errors or []
+
+
+def _is_branch_authority(user, branch_id: int) -> bool:
+    """True if `user` may create/edit/submit budgets for `branch_id`."""
+    if user.role == Role.BRANCH_HEAD.value or user.role == Role.DIRECTOR_HRMA.value:
+        return user.branch_id == branch_id
+    return False
+
+
+def create_submission(user, branch_id: int, period_type: str, fiscal_year: str, period_index: int) -> BudgetSubmission:
+    if not user_has_permission(user, Permission.CREATE_EDIT_OWN_BUDGET):
+        raise BudgetError("Not permitted to create budgets.", status_code=403)
+    if not _is_branch_authority(user, branch_id):
+        raise BudgetError("Cannot create a budget for another branch.", status_code=403)
+
+    duplicate = (
+        BudgetSubmission.query.filter_by(
+            branch_id=branch_id,
+            period_type=period_type,
+            fiscal_year=fiscal_year,
+            period_index=period_index,
+        )
+        .filter(BudgetSubmission.state.in_([s.value for s in ACTIVE_STATES]))
+        .first()
+    )
+    if duplicate is not None:
+        raise BudgetError(
+            "An active submission already exists for this branch and period.",
+            status_code=409,
+        )
+
+    submission = BudgetSubmission(
+        branch_id=branch_id,
+        period_type=period_type,
+        fiscal_year=fiscal_year,
+        period_index=period_index,
+        state=BudgetState.DRAFT.value,
+        submitted_by_id=user.id,
+    )
+    db.session.add(submission)
+    db.session.flush()
+    record_audit(
+        user,
+        "BUDGET_CREATED",
+        "BudgetSubmission",
+        submission.id,
+        after={"branch_id": branch_id, "period_type": period_type, "fiscal_year": fiscal_year},
+    )
+    db.session.commit()
+    return submission
+
+
+def add_line_item(user, submission: BudgetSubmission, account_id: int, annual_amount, monthly_amounts) -> BudgetLineItem:
+    if not user_has_permission(user, Permission.CREATE_EDIT_OWN_BUDGET):
+        raise BudgetError("Not permitted to edit budgets.", status_code=403)
+    if not _is_branch_authority(user, submission.branch_id):
+        raise BudgetError("Cannot edit a budget for another branch.", status_code=403)
+    if submission.state not in (BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value):
+        raise BudgetError("Submission is not editable in its current state.", status_code=409)
+
+    item = BudgetLineItem(
+        submission_id=submission.id,
+        account_id=account_id,
+        annual_amount=annual_amount,
+        monthly_amounts=list(monthly_amounts or []),
+    )
+    item.recompute()
+    db.session.add(item)
+    db.session.commit()
+    return item
+
+
+def validate_submission(submission: BudgetSubmission) -> list[str]:
+    """Return a list of human-readable validation errors; empty means valid."""
+    errors: list[str] = []
+    tolerance = current_app.config.get("BUDGET_RECONCILIATION_TOLERANCE", 0.01)
+
+    if not submission.line_items:
+        errors.append("Submission has no line items.")
+
+    for item in submission.line_items:
+        item.recompute()
+        annual = float(item.annual_amount)
+        monthly_sum = float(item.total_to_date)
+
+        if submission.period_type == "monthly" and len(item.monthly_amounts or []) != 12:
+            errors.append(
+                f"Account {item.account.code}: expected 12 monthly amounts, got "
+                f"{len(item.monthly_amounts or [])}."
+            )
+
+        if abs(monthly_sum - annual) > tolerance:
+            errors.append(
+                f"Account {item.account.code}: monthly total ({monthly_sum:.2f}) "
+                f"does not reconcile with annual amount ({annual:.2f})."
+            )
+
+        if annual < 0:
+            errors.append(f"Account {item.account.code}: annual amount is negative.")
+        if any(float(a) < 0 for a in (item.monthly_amounts or [])):
+            errors.append(f"Account {item.account.code}: a monthly amount is negative.")
+        if float(item.balance) < 0:
+            errors.append(
+                f"Account {item.account.code}: balance is negative "
+                f"(spent/planned exceeds budgeted amount)."
+            )
+
+    return errors
+
+
+def submit(user, submission: BudgetSubmission) -> BudgetSubmission:
+    if not user_has_permission(user, Permission.SUBMIT_OWN_BUDGET):
+        raise BudgetError("Not permitted to submit budgets.", status_code=403)
+    if not _is_branch_authority(user, submission.branch_id):
+        raise BudgetError("Cannot submit a budget for another branch.", status_code=403)
+    if not submission.can_transition_to(BudgetState.SUBMITTED):
+        raise BudgetError(
+            f"Cannot submit from state '{submission.state}'.", status_code=409
+        )
+
+    errors = validate_submission(submission)
+    if errors:
+        raise BudgetError("Validation failed.", status_code=422, errors=errors)
+
+    from_state = submission.state
+    submission.state = BudgetState.SUBMITTED.value
+    db.session.flush()
+
+    decision = DecisionHistory(
+        submission_id=submission.id,
+        actor_id=user.id,
+        from_state=from_state,
+        to_state=submission.state,
+        comment=None,
+    )
+    db.session.add(decision)
+    record_audit(
+        user, "BUDGET_SUBMITTED", "BudgetSubmission", submission.id,
+        before={"state": from_state}, after={"state": submission.state},
+    )
+
+    for finance_user in _finance_directors():
+        notify(
+            finance_user, "submission",
+            f"Budget submission #{submission.id} for {submission.branch.name} "
+            f"is awaiting review.",
+            related_entity_type="BudgetSubmission", related_entity_id=submission.id,
+        )
+
+    db.session.commit()
+    return submission
+
+
+def start_review(user, submission: BudgetSubmission) -> BudgetSubmission:
+    if not user_has_permission(user, Permission.REVIEW_DECIDE_BUDGET):
+        raise BudgetError("Not permitted to review budgets.", status_code=403)
+    if not submission.can_transition_to(BudgetState.UNDER_REVIEW):
+        raise BudgetError(f"Cannot review from state '{submission.state}'.", status_code=409)
+
+    from_state = submission.state
+    submission.state = BudgetState.UNDER_REVIEW.value
+    db.session.flush()
+    db.session.add(DecisionHistory(
+        submission_id=submission.id, actor_id=user.id,
+        from_state=from_state, to_state=submission.state,
+    ))
+    record_audit(user, "BUDGET_REVIEW_STARTED", "BudgetSubmission", submission.id,
+                 before={"state": from_state}, after={"state": submission.state})
+    db.session.commit()
+    return submission
+
+
+def decide(user, submission: BudgetSubmission, decision: str, comment: str | None = None) -> BudgetSubmission:
+    """`decision` is one of 'approve', 'deny', 'return'."""
+    if not user_has_permission(user, Permission.REVIEW_DECIDE_BUDGET):
+        raise BudgetError("Not permitted to decide on budgets.", status_code=403)
+
+    target_state = {
+        "approve": BudgetState.APPROVED,
+        "deny": BudgetState.DENIED,
+        "return": BudgetState.RETURNED_FOR_REVISION,
+    }.get(decision)
+    if target_state is None:
+        raise BudgetError("Unknown decision type.", status_code=400)
+    if not submission.can_transition_to(target_state):
+        raise BudgetError(
+            f"Cannot {decision} from state '{submission.state}'.", status_code=409
+        )
+    if decision in ("deny", "return") and not comment:
+        raise BudgetError(f"A comment is required to {decision} a submission.", status_code=422)
+
+    from_state = submission.state
+    submission.state = target_state.value
+    db.session.flush()
+    db.session.add(DecisionHistory(
+        submission_id=submission.id, actor_id=user.id,
+        from_state=from_state, to_state=submission.state, comment=comment,
+    ))
+    record_audit(
+        user, f"BUDGET_{decision.upper()}D" if decision != "return" else "BUDGET_RETURNED",
+        "BudgetSubmission", submission.id,
+        before={"state": from_state}, after={"state": submission.state, "comment": comment},
+    )
+
+    notif_type = {"approve": "approved", "deny": "denied", "return": "returned"}[decision]
+    notify(
+        submission.submitted_by, notif_type,
+        f"Budget submission #{submission.id} was {notif_type}."
+        + (f" Comment: {comment}" if comment else ""),
+        related_entity_type="BudgetSubmission", related_entity_id=submission.id,
+    )
+
+    db.session.commit()
+    return submission
+
+
+def _finance_directors():
+    from ..models import User
+    return User.query.filter_by(role=Role.DIRECTOR_FINANCE.value, active=True).all()
