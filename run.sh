@@ -11,6 +11,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 FMS_PORT="${FMS_PORT:-8088}"
 FMS_BIND_HOST="${FMS_BIND_HOST:-0.0.0.0}"
 FMS_WORKERS="${FMS_WORKERS:-3}"
+FMS_THREADS="${FMS_THREADS:-4}"
+FMS_TIMEOUT="${FMS_TIMEOUT:-30}"
 FMS_PID_FILE="${FMS_PID_FILE:-fms.pid}"
 
 if [ -d ".venv" ]; then
@@ -26,5 +28,8 @@ export FLASK_APP=wsgi.py
 exec gunicorn \
   --bind "${FMS_BIND_HOST}:${FMS_PORT}" \
   --workers "${FMS_WORKERS}" \
+  --worker-class gthread \
+  --threads "${FMS_THREADS}" \
+  --timeout "${FMS_TIMEOUT}" \
   --pid "${FMS_PID_FILE}" \
   wsgi:app

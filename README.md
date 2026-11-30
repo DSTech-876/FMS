@@ -44,7 +44,12 @@ FMS_PORT=9000 ./run.sh     # override the port
 ```
 It writes the gunicorn master PID to `fms.pid`, used by `update.sh` for
 zero-downtime reloads. Other overridable env vars: `FMS_BIND_HOST`,
-`FMS_WORKERS`, `FMS_PID_FILE`.
+`FMS_WORKERS`, `FMS_THREADS`, `FMS_TIMEOUT`, `FMS_PID_FILE`.
+
+Workers use gunicorn's `gthread` class (`--threads`, default 4 per worker)
+so idle keep-alive connections (e.g. browser tabs left open to the API)
+don't block an entire worker and trigger spurious `WORKER TIMEOUT` log
+entries, which can happen with the default `sync` worker class.
 
 ## Updating from GitHub
 `update.sh` fast-forwards the deployed checkout to the latest commit on
