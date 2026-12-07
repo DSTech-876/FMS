@@ -17,6 +17,27 @@
   </div>
 </div>
 
+{% set last_decision = submission.decisions[-1] if submission.decisions else None %}
+{% if submission.state == 'returned_for_revision' and last_decision and last_decision.comment %}
+<div class="alert alert-warning" role="status"><div>
+  <p><strong>Returned for revision by {{ last_decision.actor.username }}:</strong> {{ last_decision.comment }}</p>
+  {% if can_edit %}<p>Make the changes below, then press <strong>Resubmit for review</strong>.</p>{% endif %}
+</div></div>
+{% elif submission.state in ('submitted', 'under_review') and not can_review %}
+<div class="alert alert-info" role="status"><div>
+  {% if submission.state == 'submitted' %}Submitted{% else %}Under review{% endif %} — waiting for a decision from the Director, Finance &amp; Accounts. You'll get a notification when it is approved, denied or returned.
+</div></div>
+{% endif %}
+
+{% if can_edit %}
+<ol class="stepper" aria-label="Steps to submit this budget">
+  <li class="done"><span class="step-no">{{ icon('check') }}</span>Draft created</li>
+  <li class="{{ 'done' if submission.line_items else 'current' }}"><span class="step-no">{% if submission.line_items %}{{ icon('check') }}{% else %}2{% endif %}</span>
+    <a href="#add-line">Add line items</a>{% if submission.line_items %} ({{ submission.line_items|length }}){% endif %}</li>
+  <li class="{{ 'current' if submission.line_items else '' }}"><span class="step-no">3</span><a href="#submit">Submit for review</a></li>
+</ol>
+{% endif %}
+
 <div class="grid">
   <section class="card">
     <h2>Summary</h2>
@@ -30,10 +51,10 @@
   </section>
 
   {% if can_edit %}
-  <section class="card">
+  <section class="card submit-card" id="submit">
     <h2>Submit for review</h2>
     {% if not submission.line_items %}
-      <p class="muted">Add at least one line item before submitting.</p>
+      <p class="muted">Add at least one line item <a href="#add-line">below</a> before submitting.</p>
     {% elif validation_errors %}
       <div class="alert alert-warning" role="status">
         <div>
@@ -78,6 +99,43 @@
   </section>
   {% endif %}
 </div>
+
+{% if can_edit %}
+<section class="card" id="add-line">
+  <h2>{{ icon('plus') }}Add a line item</h2>
+  {% if accounts %}
+  <form method="post" action="{{ url_for('web.budgets_add_line_item', submission_id=submission.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-grid">
+      <div class="wide">
+        <label for="account_id">Chart-of-account line</label>
+        <select id="account_id" name="account_id" required>
+          <option value="">Select an account…</option>
+          {% for a in accounts %}<option value="{{ a.id }}">{{ a.code }} — {{ a.description }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="annual_amount">Annual amount</label>
+        <input id="annual_amount" name="annual_amount" inputmode="decimal" required placeholder="0.00">
+      </div>
+    </div>
+    <p class="hint">Monthly breakdown (must add up to the annual amount). Leave all months blank to spread the annual amount evenly.</p>
+    <div class="month-grid">
+      {% for m in months %}
+      <div>
+        <label for="month_{{ m }}">{{ month_names[m - 1] }}</label>
+        <input id="month_{{ m }}" name="month_{{ m }}" inputmode="decimal" placeholder="0.00">
+      </div>
+      {% endfor %}
+    </div>
+    <button type="submit" class="primary">{{ icon('plus') }}Add line item</button>
+    <p class="hint">Add as many lines as you need, then use <a href="#submit">Submit for review</a> at the top.</p>
+  </form>
+  {% else %}
+  <p class="muted">No chart-of-account lines are loaded. Ask an administrator to run the seed script.</p>
+  {% endif %}
+</section>
+{% endif %}
 
 <section class="dash-section">
   <h2>Line items</h2>
@@ -129,41 +187,6 @@
   </div>
 </section>
 
-{% if can_edit %}
-<section class="card">
-  <h2>Add a line item</h2>
-  {% if accounts %}
-  <form method="post" action="{{ url_for('web.budgets_add_line_item', submission_id=submission.id) }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <div class="form-grid">
-      <div class="wide">
-        <label for="account_id">Chart-of-account line</label>
-        <select id="account_id" name="account_id" required>
-          <option value="">Select an account…</option>
-          {% for a in accounts %}<option value="{{ a.id }}">{{ a.code }} — {{ a.description }}</option>{% endfor %}
-        </select>
-      </div>
-      <div>
-        <label for="annual_amount">Annual amount</label>
-        <input id="annual_amount" name="annual_amount" inputmode="decimal" required placeholder="0.00">
-      </div>
-    </div>
-    <p class="hint">Monthly breakdown (must add up to the annual amount). Leave all months blank to spread the annual amount evenly.</p>
-    <div class="month-grid">
-      {% for m in months %}
-      <div>
-        <label for="month_{{ m }}">{{ month_names[m - 1] }}</label>
-        <input id="month_{{ m }}" name="month_{{ m }}" inputmode="decimal" placeholder="0.00">
-      </div>
-      {% endfor %}
-    </div>
-    <button type="submit" class="primary">{{ icon('plus') }}Add line item</button>
-  </form>
-  {% else %}
-  <p class="muted">No chart-of-account lines are loaded. Ask an administrator to run the seed script.</p>
-  {% endif %}
-</section>
-{% endif %}
 
 <section class="dash-section">
   <h2>Decision history</h2>

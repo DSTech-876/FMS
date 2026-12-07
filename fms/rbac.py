@@ -90,12 +90,33 @@ def role_has_permission(role: str, permission: Permission) -> bool:
     return permission in ROLE_PERMISSIONS.get(role_enum, set())
 
 
+# Whoever is assigned as a branch's head (Branch.head_user_id) may prepare and
+# submit that branch's budgets, whatever their role.
+BRANCH_HEAD_PERMISSIONS = frozenset(ROLE_PERMISSIONS[Role.BRANCH_HEAD])
+
+
+def is_assigned_branch_head(user, branch_id: int | None = None) -> bool:
+    """True if `user` is the assigned head of `branch_id` (or of any branch)."""
+    from .extensions import db
+    from .models import Branch
+
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        return False
+    query = Branch.query.filter_by(head_user_id=user_id)
+    if branch_id is not None:
+        query = query.filter_by(id=branch_id)
+    return db.session.query(query.exists()).scalar()
+
+
 def user_has_permission(user, permission: Permission) -> bool:
     if user is None or not getattr(user, "is_authenticated", False):
         return False
     if not getattr(user, "active", True):
         return False
-    return role_has_permission(user.role, permission)
+    if role_has_permission(user.role, permission):
+        return True
+    return permission in BRANCH_HEAD_PERMISSIONS and is_assigned_branch_head(user)
 
 
 def requires_permission(permission: Permission):

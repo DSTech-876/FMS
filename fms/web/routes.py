@@ -162,14 +162,28 @@ def dashboard():
 
     budget_counts = None
     own_branch_counts = None
+    can_submit_budget = user_has_permission(current_user, Permission.SUBMIT_OWN_BUDGET)
     if user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS):
         budget_counts = _budget_state_counts(BudgetSubmission.query)
-    elif (
-        user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS)
-        and current_user.branch_id
+    if current_user.branch_id and (
+        can_submit_budget
+        or (budget_counts is None
+            and user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS))
     ):
         own_branch_counts = _budget_state_counts(
             BudgetSubmission.query.filter_by(branch_id=current_user.branch_id)
+        )
+
+    # Drafts and returned budgets the branch still has to send to Finance.
+    to_submit = []
+    if can_submit_budget and current_user.branch_id:
+        to_submit = (
+            BudgetSubmission.query.filter_by(branch_id=current_user.branch_id)
+            .filter(BudgetSubmission.state.in_((
+                BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value,
+            )))
+            .order_by(BudgetSubmission.updated_at.desc())
+            .all()
         )
 
     needs_review = 0
@@ -190,7 +204,9 @@ def dashboard():
         needs_review=needs_review,
         budget_state_labels=BUDGET_STATE_LABELS,
         can_review_budgets=user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET),
-        can_submit_budget=user_has_permission(current_user, Permission.SUBMIT_OWN_BUDGET),
+        can_submit_budget=can_submit_budget,
+        to_submit=to_submit,
+        headed_branch=Branch.query.filter_by(head_user_id=current_user.id).first(),
     )
 
 

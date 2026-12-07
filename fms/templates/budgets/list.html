@@ -20,7 +20,11 @@
       <td>{{ s.updated_at.strftime("%Y-%m-%d %H:%M") }}</td>
       <td class="num"><div class="row-actions">
         <a class="button small" href="{{ url_for('web.budgets_export_one', submission_id=s.id) }}" title="Download as Excel (cash-flow layout)">{{ icon('download') }}Excel</a>
+        {% if can_create and s.branch_id == current_user.branch_id and s.state in ('draft', 'returned_for_revision') %}
+        <a class="button small primary" href="{{ url_for('web.budgets_detail', submission_id=s.id) }}">{% if s.state == 'draft' %}Continue &amp; submit{% else %}Revise &amp; resubmit{% endif %} →</a>
+        {% else %}
         <a class="button small" href="{{ url_for('web.budgets_detail', submission_id=s.id) }}">Open →</a>
+        {% endif %}
       </div></td>
     </tr>
   {% else %}

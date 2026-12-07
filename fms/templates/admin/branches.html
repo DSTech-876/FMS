@@ -53,9 +53,10 @@
               <select id="head-{{ b.id }}" name="head_user_id">
                 <option value="">No head assigned</option>
                 {% for u in users %}
-                <option value="{{ u.id }}" {% if b.head_user_id == u.id %}selected{% endif %}>{{ u.username }}</option>
+                <option value="{{ u.id }}" {% if b.head_user_id == u.id %}selected{% endif %}>{{ u.username }} ({{ role_label(u.role) }})</option>
                 {% endfor %}
               </select>
+              <span class="hint">The head can prepare and submit this branch's budgets to the Director, Finance &amp; Accounts.</span>
             </div>
             <button type="submit" class="small primary">Save changes</button>
           </form>

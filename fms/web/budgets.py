@@ -381,7 +381,10 @@ def budgets_add_line_item(submission_id):
     except BudgetError as err:
         _flash_budget_error(err)
         return back
-    flash(f"Added {account.code} {account.description}.", "success")
+    flash(
+        f"Added {account.code} {account.description}. Add more lines, or press "
+        "Submit for review when you're done.", "success",
+    )
     return back
 
 
