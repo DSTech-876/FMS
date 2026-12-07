@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from fms.models import AuditLog, Notification, User
+from fms.models import AuditLog, Branch, Notification, User
 from fms.web.security import make_reset_token
 
 CSRF = "test-csrf-token"
@@ -189,3 +189,85 @@ def test_admin_issues_reset_link(web, users):
     resp = post(web, f"/admin/users/{users['viewer'].id}/reset-link")
     assert resp.status_code == 200 and b"/reset-password/" in resp.data
     assert AuditLog.query.filter_by(action="PASSWORD_RESET_LINK_ISSUED").count() == 1
+
+
+def test_admin_can_add_view_edit_and_delete_branches(web, db, users, branches):
+    web_login(web, "admin")
+
+    resp = web.get("/admin/branches")
+    assert resp.status_code == 200 and b"HRM&amp;A" in resp.data
+
+    resp = post(web, "/admin/branches", name="Executive Branch", code="exec")
+    assert resp.status_code == 302
+    branch = Branch.query.filter_by(code="EXEC").one()
+    assert branch.name == "Executive Branch"
+    assert AuditLog.query.filter_by(action="BRANCH_CREATED", entity_id=branch.id).count() == 1
+
+    resp = post(web, f"/admin/branches/{branch.id}/edit", name="Executive",
+                code="exec", head_user_id=str(users["branch_head_anad"].id))
+    assert resp.status_code == 302
+    updated = db.session.get(Branch, branch.id)
+    assert updated.name == "Executive" and updated.head_user_id == users["branch_head_anad"].id
+    assert db.session.get(User, users["branch_head_anad"].id).branch_id == branch.id
+    assert AuditLog.query.filter_by(action="BRANCH_UPDATED", entity_id=branch.id).count() == 1
+
+    # A branch with a member (the assigned head) cannot be deleted yet.
+    resp = post(web, f"/admin/branches/{branch.id}/delete")
+    assert resp.status_code == 302
+    assert db.session.get(Branch, branch.id) is not None
+
+    # Unassign the head/member, then deletion succeeds.
+    post(web, f"/admin/branches/{branch.id}/edit", name="Executive", code="exec",
+         head_user_id="")
+    db.session.get(User, users["branch_head_anad"].id).branch_id = None
+    db.session.commit()
+    resp = post(web, f"/admin/branches/{branch.id}/delete")
+    assert resp.status_code == 302
+    assert db.session.get(Branch, branch.id) is None
+    assert AuditLog.query.filter_by(action="BRANCH_DELETED", entity_id=branch.id).count() == 1
+
+
+def test_branch_delete_blocked_when_it_has_members(web, users, branches):
+    web_login(web, "admin")
+    resp = post(web, f"/admin/branches/{branches['hrma'].id}/delete")
+    assert resp.status_code == 302
+    assert Branch.query.filter_by(id=branches["hrma"].id).first() is not None
+
+
+def test_branch_create_rejects_invalid_code(web, users):
+    web_login(web, "admin")
+    resp = post(web, "/admin/branches", name="Bad Branch", code="!!")
+    assert resp.status_code == 302
+    assert Branch.query.filter_by(name="Bad Branch").count() == 0
+
+
+def test_non_admin_cannot_manage_branches(web, users, branches):
+    web_login(web, "director_finance")
+    assert web.get("/admin/branches").status_code == 403
+    assert post(web, "/admin/branches", name="X", code="XX").status_code == 403
+
+
+def test_dashboard_shows_role_appropriate_sections(web, users, branches):
+    web_login(web, "admin")
+    resp = web.get("/dashboard")
+    assert resp.status_code == 200
+    assert b"Branches" in resp.data and b"Accounts awaiting approval" in resp.data
+    post(web, "/logout")
+
+    web_login(web, "government_chemist")
+    resp = web.get("/dashboard")
+    assert b"Budget submissions across all branches" in resp.data
+    assert b"Accounts awaiting approval" not in resp.data
+    post(web, "/logout")
+
+    web_login(web, "branch_head_hrma")
+    resp = web.get("/dashboard")
+    assert b"Your branch's budget submissions" in resp.data
+    assert b"Budget submissions across all branches" not in resp.data
+    post(web, "/logout")
+
+    web_login(web, "viewer")
+    resp = web.get("/dashboard")
+    assert b"Budget submissions across all branches" in resp.data
+    assert b"Your branch's budget submissions" not in resp.data
+

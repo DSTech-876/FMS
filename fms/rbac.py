@@ -28,6 +28,7 @@ class Permission(str, Enum):
     SUBMIT_OWN_BUDGET = "submit_own_budget"
     REVIEW_DECIDE_BUDGET = "review_decide_budget"
     MANAGE_USERS = "manage_users"
+    MANAGE_BRANCHES = "manage_branches"
     MANAGE_BRANCH_HEADS = "manage_branch_heads"
     VIEW_AUDIT_LOG = "view_audit_log"
     VIEW_OWN_BRANCH_AUDIT_LOG = "view_own_branch_audit_log"
@@ -39,6 +40,7 @@ ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
     Role.ADMIN: {
         Permission.VIEW_ALL_BUDGETS,
         Permission.MANAGE_USERS,
+        Permission.MANAGE_BRANCHES,
         Permission.MANAGE_BRANCH_HEADS,
         Permission.VIEW_AUDIT_LOG,
         Permission.VIEW_NOTIFICATIONS,

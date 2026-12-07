@@ -8,11 +8,16 @@ Phase 2+ (not in this slice) adds the rendered dashboard UI, SSO integration, an
 reporting exports — see "Phased milestones" below.
 
 ## Assumptions
-1. **Branches** are fixed organizational units seeded at setup time: `HRM&A`,
-   `Analytical & Advisory`, `Executive Branch`, `Quality Assurance Branch`. Each has
-   exactly one active head at a time (`Branch.head_user_id`); administrators may
-   reassign a head, which is always recorded as an audit log entry
-   (`action=BRANCH_HEAD_ASSIGNED`).
+1. **Branches** are seeded at setup time with four defaults: `HRM&A`,
+   `Analytical & Advisory`, `Executive Branch`, `Quality Assurance Branch`.
+   Administrators can add, view, edit and delete branches from `/admin/branches`
+   (guarded by `Permission.MANAGE_BRANCHES`), and every change is recorded as an
+   audit log entry (`BRANCH_CREATED`/`BRANCH_UPDATED`/`BRANCH_DELETED`). A branch
+   cannot be deleted while it still has members or budget submissions attached.
+   Each branch has exactly one active head at a time (`Branch.head_user_id`);
+   administrators may reassign a head, which is always recorded as an audit log
+   entry (`action=BRANCH_HEAD_ASSIGNED` via the API, or `BRANCH_UPDATED` via the
+   admin UI).
 2. **Government Chemist** and **Deputy Government Chemist** are organization-wide
    oversight roles (read access to all branches/budgets/audit trail) but, per
    separation-of-duties, do not approve budgets themselves — approval authority is

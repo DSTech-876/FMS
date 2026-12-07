@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Branches{% endblock %}
+{% block content %}
+<h1>Branches</h1>
+<p class="muted">Add, view, edit or remove branches, and assign a branch head.</p>
+
+<section class="card">
+  <h2>Add a branch</h2>
+  <form method="post" action="{{ url_for('web.admin_create_branch') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div>
+      <label for="name">Branch name</label>
+      <input id="name" name="name" maxlength="120" required autofocus>
+    </div>
+    <div>
+      <label for="code">Code</label>
+      <input id="code" name="code" maxlength="20" required placeholder="e.g. QAB"
+             pattern="[A-Za-z0-9_-]{2,20}" title="Letters, numbers, dash or underscore.">
+      <span class="hint">Short unique identifier, e.g. HRMA, QAB.</span>
+    </div>
+    <button type="submit" class="primary">Add branch</button>
+  </form>
+</section>
+
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr><th>Name</th><th>Code</th><th>Head</th><th>Members</th><th>Actions</th></tr>
+  </thead>
+  <tbody>
+  {% for b in branches %}
+    <tr>
+      <td>{{ b.name }}</td>
+      <td>{{ b.code }}</td>
+      <td>{{ b.head.username if b.head else "—" }}</td>
+      <td>{{ b.members|length }}</td>
+      <td>
+        <details>
+          <summary class="small">Edit</summary>
+          <form method="post" action="{{ url_for('web.admin_edit_branch', branch_id=b.id) }}" class="form-grid">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div>
+              <label for="name-{{ b.id }}">Name</label>
+              <input id="name-{{ b.id }}" name="name" maxlength="120" required value="{{ b.name }}">
+            </div>
+            <div>
+              <label for="code-{{ b.id }}">Code</label>
+              <input id="code-{{ b.id }}" name="code" maxlength="20" required value="{{ b.code }}"
+                     pattern="[A-Za-z0-9_-]{2,20}">
+            </div>
+            <div>
+              <label for="head-{{ b.id }}">Branch head</label>
+              <select id="head-{{ b.id }}" name="head_user_id">
+                <option value="">No head assigned</option>
+                {% for u in users %}
+                <option value="{{ u.id }}" {% if b.head_user_id == u.id %}selected{% endif %}>{{ u.username }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <button type="submit" class="small primary">Save changes</button>
+          </form>
+        </details>
+        <form method="post" action="{{ url_for('web.admin_delete_branch', branch_id=b.id) }}" class="inline"
+              onsubmit="return confirm('Delete branch {{ b.name }}? This cannot be undone.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="small danger">Delete</button>
+        </form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="muted">No branches yet. Add one above.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}
