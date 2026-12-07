@@ -20,7 +20,7 @@ responsive dashboard described in the system purpose.
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # requirements.txt alone for production
 
 # Apply database migrations
 export FLASK_APP=wsgi.py

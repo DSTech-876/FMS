@@ -34,7 +34,7 @@ Phase 1 delivers a production-ready JSON API backend with:
 ```bash
 # Install dependencies
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # requirements.txt alone for production
 
 # Configure environment
 export FMS_DATABASE_URL=sqlite:///fms_dev.db
