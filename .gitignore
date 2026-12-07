@@ -6,3 +6,6 @@ __pycache__/
 .venv/
 venv/
 instance/
+fms.pid
+.deployed_rev
+.update.lock

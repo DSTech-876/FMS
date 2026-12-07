@@ -32,3 +32,11 @@ def test_unauthenticated_requests_are_rejected(client):
 
     resp = client.get("/api/budgets")
     assert resp.status_code == 401
+
+
+def test_root_index_is_public_and_lists_api(client):
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["status"] == "ok"
+    assert "/api/auth/login" in body["endpoints"]

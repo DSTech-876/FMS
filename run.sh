@@ -8,6 +8,16 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
+# Load deployment settings (FMS_PORT, FMS_SECRET_KEY, FMS_DATABASE_URL, ...).
+# gunicorn does not read .env itself, so export everything from it here.
+FMS_ENV_FILE="${FMS_ENV_FILE:-.env}"
+if [ -f "${FMS_ENV_FILE}" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "${FMS_ENV_FILE}"
+  set +a
+fi
+
 FMS_PORT="${FMS_PORT:-8088}"
 FMS_BIND_HOST="${FMS_BIND_HOST:-0.0.0.0}"
 FMS_WORKERS="${FMS_WORKERS:-3}"

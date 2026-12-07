@@ -42,7 +42,8 @@ flask run
 ./run.sh                   # http://0.0.0.0:8088
 FMS_PORT=9000 ./run.sh     # override the port
 ```
-It writes the gunicorn master PID to `fms.pid`, used by `update.sh` for
+It loads settings from `.env` if present and writes the gunicorn master PID
+to `fms.pid` (`/run/fms/fms.pid` under systemd), used by `update.sh` for
 zero-downtime reloads. Other overridable env vars: `FMS_BIND_HOST`,
 `FMS_WORKERS`, `FMS_THREADS`, `FMS_TIMEOUT`, `FMS_PID_FILE`.
 
@@ -53,18 +54,60 @@ entries, which can happen with the default `sync` worker class.
 
 ## Updating from GitHub
 `update.sh` fast-forwards the deployed checkout to the latest commit on
-`origin/main`, reinstalls dependencies, applies pending migrations, and
-gracefully reloads the running server (via `SIGHUP`) if `fms.pid` is present:
+`origin/main`, lists the changed files, reinstalls dependencies, applies
+pending migrations, and gracefully reloads the running server (via `SIGHUP`)
+if the gunicorn PID file is present:
 ```bash
 ./update.sh
 FMS_BRANCH=develop ./update.sh   # track a different branch
+FMS_FORCE=1 ./update.sh          # re-run deps/migrations/reload even if unchanged
 ```
+The last successfully deployed commit is recorded in `.deployed_rev`, so if a
+run fails after pulling (e.g. a pip or migration error) the next run retries.
+Both `run.sh` and `update.sh` load settings from `.env` (override with
+`FMS_ENV_FILE`).
+
+## Auto-start on boot + auto-update (systemd)
+On the Linux server, clone the repo as a non-root service user and run the
+installer once:
+```bash
+sudo useradd --system --create-home fms
+sudo git clone https://github.com/DSTech-876/FMS.git /opt/fms
+sudo chown -R fms: /opt/fms
+cd /opt/fms && sudo FMS_USER=fms ./deploy/install.sh
+```
+The installer:
+- creates `.venv`, installs dependencies, and writes `.env` (port `8088`,
+  generated `FMS_SECRET_KEY`, SQLite DB in `instance/fms.db`) if missing;
+- applies migrations and seeds branches/chart of accounts, creating the
+  `admin` user (random password printed once unless `FMS_ADMIN_PASSWORD` is set);
+- installs and enables `fms.service` (runs `run.sh`; pulls from GitHub via
+  `update.sh` before every start, including boot) and `fms-update.timer`
+  (pulls every 5 minutes and hot-reloads; set `FMS_UPDATE_INTERVAL`);
+- opens the port in `ufw`/`firewalld` if active, and waits for `/healthz`.
+
+Verify / test:
+```bash
+curl http://<server-ip>:8088/healthz        # {"status":"ok"}
+curl http://<server-ip>:8088/               # service info + API endpoint list
+curl -c cookies -H 'Content-Type: application/json' \
+     -d '{"username":"admin","password":"<password>"}' \
+     http://<server-ip>:8088/api/auth/login
+curl -b cookies http://<server-ip>:8088/api/branches
+```
+Operations: `systemctl status fms`, `journalctl -u fms -f`,
+`journalctl -u fms-update`, `systemctl reload fms`, `systemctl list-timers fms-update.timer`.
+To change the port, edit `FMS_PORT` in `.env` and `sudo systemctl restart fms`.
+If the GitHub repo is private, give the `fms` user read access (e.g. a deploy
+key in `~fms/.ssh` with an SSH remote URL) so unattended `git fetch` works.
+The checkout must not be edited by hand on the server; local changes block
+the fast-forward and are reported in `journalctl -u fms-update`.
 
 ## Tests
 ```bash
 pytest -q
 ```
-39 tests cover: authentication, the permission matrix (allowed/forbidden per
+40 tests cover: authentication, the permission matrix (allowed/forbidden per
 role), the full budget state machine, validation/reconciliation rules,
 duplicate-submission prevention, branch-head reassignment auditing,
 audit-log scoping, and notification recipient isolation.
@@ -117,4 +160,6 @@ docs/REQUIREMENTS.md                      # full specification for this phase
 migrations/                               # Alembic migrations
 tests/                                    # pytest suite
 seed.py, wsgi.py
+run.sh, update.sh                         # serve on :8088 / pull from GitHub + reload
+deploy/                                   # install.sh + systemd unit templates
 ```
