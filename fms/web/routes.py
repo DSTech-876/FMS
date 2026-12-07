@@ -1,3 +1,4 @@
+import re
 from functools import wraps
 
 from flask import (
@@ -16,9 +17,33 @@ from .security import (
 )
 from ..audit import record_audit
 from ..extensions import db
-from ..models import Branch, Notification, User
+from ..models import Branch, BudgetSubmission, Notification, User
+from ..models.budget import BudgetState
 from ..notifications import notify
 from ..rbac import Permission, Role, user_has_permission
+
+BRANCH_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{1,19}$")
+
+BUDGET_STATE_LABELS = {
+    BudgetState.DRAFT.value: "Draft",
+    BudgetState.SUBMITTED.value: "Submitted",
+    BudgetState.UNDER_REVIEW.value: "Under review",
+    BudgetState.APPROVED.value: "Approved",
+    BudgetState.DENIED.value: "Denied",
+    BudgetState.RETURNED_FOR_REVISION.value: "Returned for revision",
+}
+
+
+def _budget_state_counts(query) -> dict:
+    counts = {state.value: 0 for state in BudgetState}
+    rows = (
+        query.with_entities(BudgetSubmission.state, func.count(BudgetSubmission.id))
+        .group_by(BudgetSubmission.state)
+        .all()
+    )
+    for state, count in rows:
+        counts[state] = count
+    return counts
 
 # Roles whose budgets are scoped to a branch, so activation must pick one.
 BRANCH_ROLES = {Role.BRANCH_HEAD.value, Role.DIRECTOR_HRMA.value}
@@ -50,6 +75,7 @@ def _inject_helpers():
     return {
         "role_label": lambda role: ROLE_LABELS.get(role, role),
         "can_manage_users": user_has_permission(current_user, Permission.MANAGE_USERS),
+        "can_manage_branches": user_has_permission(current_user, Permission.MANAGE_BRANCHES),
         "signup_enabled": current_app.config["ALLOW_SIGNUP"],
     }
 
@@ -66,6 +92,17 @@ def _manage_users_required(view):
     @login_required
     def wrapped(*args, **kwargs):
         if not user_has_permission(current_user, Permission.MANAGE_USERS):
+            abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def _manage_branches_required(view):
+    @wraps(view)
+    @login_required
+    def wrapped(*args, **kwargs):
+        if not user_has_permission(current_user, Permission.MANAGE_BRANCHES):
             abort(403)
         return view(*args, **kwargs)
 
@@ -102,7 +139,47 @@ def dashboard():
         User.query.filter_by(active=False).count()
         if user_has_permission(current_user, Permission.MANAGE_USERS) else 0
     )
-    return render_template("dashboard.html", unread=unread, pending=pending)
+    branch_count = (
+        Branch.query.count()
+        if user_has_permission(current_user, Permission.MANAGE_BRANCHES) else 0
+    )
+    user_count = (
+        User.query.count()
+        if user_has_permission(current_user, Permission.MANAGE_USERS) else 0
+    )
+
+    budget_counts = None
+    own_branch_counts = None
+    if user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS):
+        budget_counts = _budget_state_counts(BudgetSubmission.query)
+    elif (
+        user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS)
+        and current_user.branch_id
+    ):
+        own_branch_counts = _budget_state_counts(
+            BudgetSubmission.query.filter_by(branch_id=current_user.branch_id)
+        )
+
+    needs_review = 0
+    if budget_counts and user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET):
+        needs_review = (
+            budget_counts.get(BudgetState.SUBMITTED.value, 0)
+            + budget_counts.get(BudgetState.UNDER_REVIEW.value, 0)
+        )
+
+    return render_template(
+        "dashboard.html",
+        unread=unread,
+        pending=pending,
+        branch_count=branch_count,
+        user_count=user_count,
+        budget_counts=budget_counts,
+        own_branch_counts=own_branch_counts,
+        needs_review=needs_review,
+        budget_state_labels=BUDGET_STATE_LABELS,
+        can_review_budgets=user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET),
+        can_submit_budget=user_has_permission(current_user, Permission.SUBMIT_OWN_BUDGET),
+    )
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -368,3 +445,135 @@ def admin_reset_link(user_id):
         roles=ROLE_LABELS, branch_roles=BRANCH_ROLES,
         reset_link={"username": user.username, "url": link},
     )
+
+
+@bp.get("/admin/branches")
+@_manage_branches_required
+def admin_branches():
+    branches = Branch.query.order_by(Branch.name).all()
+    active_users = User.query.filter_by(active=True).order_by(User.username).all()
+    return render_template(
+        "admin/branches.html", branches=branches, users=active_users,
+    )
+
+
+@bp.post("/admin/branches")
+@_manage_branches_required
+def admin_create_branch():
+    name = request.form.get("name", "").strip()
+    code = request.form.get("code", "").strip().upper()
+    errors = []
+    if not name or len(name) > 120:
+        errors.append("Enter a branch name (up to 120 characters).")
+    if not BRANCH_CODE_RE.match(code):
+        errors.append(
+            "Code must be 2-20 characters: uppercase letters, numbers, dash or underscore."
+        )
+    if errors:
+        for message in errors:
+            flash(message, "error")
+        return redirect(url_for("web.admin_branches"))
+
+    branch = Branch(name=name, code=code)
+    db.session.add(branch)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash("A branch with that name or code already exists.", "error")
+        return redirect(url_for("web.admin_branches"))
+    record_audit(
+        current_user, "BRANCH_CREATED", "Branch", branch.id,
+        after={"name": branch.name, "code": branch.code},
+    )
+    db.session.commit()
+    flash(f"Created branch '{branch.name}'.", "success")
+    return redirect(url_for("web.admin_branches"))
+
+
+@bp.post("/admin/branches/<int:branch_id>/edit")
+@_manage_branches_required
+def admin_edit_branch(branch_id):
+    branch = db.session.get(Branch, branch_id) or abort(404)
+    name = request.form.get("name", "").strip()
+    code = request.form.get("code", "").strip().upper()
+    head_id = request.form.get("head_user_id", "")
+
+    errors = []
+    if not name or len(name) > 120:
+        errors.append("Enter a branch name (up to 120 characters).")
+    if not BRANCH_CODE_RE.match(code):
+        errors.append(
+            "Code must be 2-20 characters: uppercase letters, numbers, dash or underscore."
+        )
+    head = None
+    if head_id:
+        head = db.session.get(User, int(head_id)) if head_id.isdigit() else None
+        if head is None:
+            errors.append("Select a valid branch head.")
+    if errors:
+        for message in errors:
+            flash(message, "error")
+        return redirect(url_for("web.admin_branches"))
+
+    before = {
+        "name": branch.name, "code": branch.code, "head_user_id": branch.head_user_id,
+    }
+    branch.name = name
+    branch.code = code
+    branch.head_user_id = head.id if head else None
+    if head is not None:
+        head.branch_id = branch.id
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash("A branch with that name or code already exists.", "error")
+        return redirect(url_for("web.admin_branches"))
+    record_audit(
+        current_user, "BRANCH_UPDATED", "Branch", branch.id, before=before,
+        after={"name": branch.name, "code": branch.code, "head_user_id": branch.head_user_id},
+    )
+    if head is not None:
+        notify(
+            head, "admin_change",
+            f"You have been assigned as head of {branch.name}.",
+            related_entity_type="Branch", related_entity_id=branch.id,
+        )
+    db.session.commit()
+    flash(f"Updated branch '{branch.name}'.", "success")
+    return redirect(url_for("web.admin_branches"))
+
+
+@bp.post("/admin/branches/<int:branch_id>/delete")
+@_manage_branches_required
+def admin_delete_branch(branch_id):
+    branch = db.session.get(Branch, branch_id) or abort(404)
+    snapshot = {"name": branch.name, "code": branch.code}
+
+    # SQLite (used in dev/tests) does not enforce foreign keys by default, so
+    # check explicitly rather than relying solely on IntegrityError.
+    member_count = User.query.filter_by(branch_id=branch.id).count()
+    budget_count = BudgetSubmission.query.filter_by(branch_id=branch.id).count()
+    if member_count or budget_count:
+        flash(
+            f"'{snapshot['name']}' has {member_count} user(s) and {budget_count} "
+            "budget(s) on record and cannot be deleted. Reassign them first.",
+            "error",
+        )
+        return redirect(url_for("web.admin_branches"))
+
+    try:
+        db.session.delete(branch)
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash(
+            f"'{snapshot['name']}' has users or budgets on record and cannot be deleted.",
+            "error",
+        )
+        return redirect(url_for("web.admin_branches"))
+    record_audit(current_user, "BRANCH_DELETED", "Branch", branch_id, before=snapshot)
+    db.session.commit()
+    flash(f"Deleted branch '{snapshot['name']}'.", "success")
+    return redirect(url_for("web.admin_branches"))

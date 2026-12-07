@@ -2,6 +2,8 @@
 {% block title %}Dashboard{% endblock %}
 {% block content %}
 <h1>Welcome, {{ current_user.username }}</h1>
+<p class="muted">{{ role_label(current_user.role) }}{% if current_user.branch %} · {{ current_user.branch.name }}{% endif %}</p>
+
 <div class="grid">
   <section class="card">
     <h2>Your account</h2>
@@ -16,12 +18,59 @@
     <p class="stat">{{ unread }}</p>
     <p class="muted">unread</p>
   </section>
+
   {% if can_manage_users %}
   <section class="card">
     <h2>Accounts awaiting approval</h2>
     <p class="stat">{{ pending }}</p>
-    <p><a href="{{ url_for('web.admin_users') }}">Manage users →</a></p>
+    <p><a href="{{ url_for('web.admin_users') }}">Manage users ({{ user_count }} total) →</a></p>
+  </section>
+  {% endif %}
+
+  {% if can_manage_branches %}
+  <section class="card">
+    <h2>Branches</h2>
+    <p class="stat">{{ branch_count }}</p>
+    <p><a href="{{ url_for('web.admin_branches') }}">Add, view, edit or delete branches →</a></p>
+  </section>
+  {% endif %}
+
+  {% if can_review_budgets and needs_review %}
+  <section class="card">
+    <h2>Awaiting your decision</h2>
+    <p class="stat">{{ needs_review }}</p>
+    <p class="muted">budget submission(s) need review</p>
   </section>
   {% endif %}
 </div>
+
+{% if budget_counts %}
+<div class="dash-section">
+  <h2>Budget submissions across all branches</h2>
+  <ul class="state-list">
+    {% for state, label in budget_state_labels.items() %}
+    <li><strong>{{ budget_counts.get(state, 0) }}</strong>{{ label }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if own_branch_counts %}
+<div class="dash-section">
+  <h2>Your branch's budget submissions</h2>
+  <ul class="state-list">
+    {% for state, label in budget_state_labels.items() %}
+    <li><strong>{{ own_branch_counts.get(state, 0) }}</strong>{{ label }}</li>
+    {% endfor %}
+  </ul>
+  {% if can_submit_budget %}
+  <p class="muted">Use the budgets API to create, update and submit your branch's budget.</p>
+  {% endif %}
+</div>
+{% elif can_submit_budget %}
+<div class="dash-section">
+  <p class="muted">You are not assigned to a branch yet. Contact an administrator to assign one before you can submit a budget.</p>
+</div>
+{% endif %}
 {% endblock %}
+

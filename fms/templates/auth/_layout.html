@@ -2,6 +2,7 @@
 {% block main_class %}auth-wrap{% endblock %}
 {% block content %}
 <section class="card auth-card">
+  <img class="auth-logo" src="{{ url_for('static', filename='img/logo.png') }}" alt="Government Chemist logo">
   <h1>{% block heading %}{% endblock %}</h1>
   {% block subheading %}{% endblock %}
   {% block form %}{% endblock %}
