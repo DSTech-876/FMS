@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#1d4ed8">
   <title>{% block title %}FMS{% endblock %} · Government Chemist FMS</title>
+  <script src="{{ static_url('theme.js') }}"></script>
   <link rel="stylesheet" href="{{ static_url('fms.css') }}">
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/logo.png') }}">
 </head>
@@ -16,6 +17,9 @@
       <img class="brand-logo" src="{{ url_for('static', filename='img/logo.png') }}" alt="Government Chemist logo">
       Government Chemist <span>FMS</span>
     </a>
+    <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch between light and dark mode" title="Switch between light and dark mode">
+      <span class="theme-icon-dark">{{ icon('moon') }}</span><span class="theme-icon-light">{{ icon('sun') }}</span>
+    </button>
     {% if current_user.is_authenticated %}
     <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-hidden="true">
     <label for="nav-toggle" class="nav-toggle-label" aria-label="Toggle navigation">{{ icon('menu') }}</label>

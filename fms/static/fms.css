@@ -12,16 +12,16 @@
   --header-h: 64px;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b1120; --bg-accent: #111a2e; --card: #121a2b; --surface: #0f1726;
-    --text: #e2e8f0; --muted: #94a3b8; --border: #1f2a40; --border-strong: #2c3a55;
-    --primary: #4f8cff; --primary-dark: #3b74e6; --primary-soft: #16233d; --ring: rgba(79, 140, 255, .35);
-    --ok: #4ade80; --ok-soft: #12301f; --warn: #fbbf24; --warn-soft: #3a2a0b;
-    --danger: #f87171; --danger-soft: #3b1515; --info: #93c5fd; --info-soft: #172a4a;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -12px rgba(0, 0, 0, .6);
-    color-scheme: dark;
-  }
+/* Dark theme: chosen with the top-bar toggle (theme.js sets data-theme, falling
+   back to the OS preference). */
+:root[data-theme="dark"] {
+  --bg: #0b1120; --bg-accent: #111a2e; --card: #121a2b; --surface: #0f1726;
+  --text: #e2e8f0; --muted: #94a3b8; --border: #1f2a40; --border-strong: #2c3a55;
+  --primary: #4f8cff; --primary-dark: #3b74e6; --primary-soft: #16233d; --ring: rgba(79, 140, 255, .35);
+  --ok: #4ade80; --ok-soft: #12301f; --warn: #fbbf24; --warn-soft: #3a2a0b;
+  --danger: #f87171; --danger-soft: #3b1515; --info: #93c5fd; --info-soft: #172a4a;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -12px rgba(0, 0, 0, .6);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -69,6 +69,15 @@ h2 { font-size: 1.02rem; font-weight: 650; letter-spacing: -.01em; margin: 0 0 .
 button.link { background: none; border: 0; color: var(--muted); padding: .4rem; border-radius: 8px; box-shadow: none; }
 button.link:hover { background: var(--surface); color: var(--danger); }
 .nav-toggle { display: none; }
+.theme-toggle {
+  margin-left: auto; padding: .45rem; border-radius: 999px; box-shadow: none;
+  background: var(--surface); border-color: var(--border); color: var(--muted);
+}
+.theme-toggle:hover { color: var(--text); }
+.theme-toggle .theme-icon-light { display: none; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-light { display: inline-flex; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-dark { display: none; }
+.theme-toggle span { display: inline-flex; }
 .nav-toggle-label { display: none; cursor: pointer; padding: .45rem; border-radius: 8px; color: var(--text); }
 
 /* ---------- Layout ---------- */
@@ -95,7 +104,7 @@ h1 + p.muted { margin-top: 0; margin-bottom: 1.5rem; }
 .card h2 { display: flex; align-items: center; gap: .5rem; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1.25rem; margin-top: 1rem; }
 .grid > section.card + section.card { margin-top: 0; }
-section.card + .table-wrap, section.card + section.card, .dash-section + section.card { margin-top: 1.5rem; }
+section.card + .table-wrap, section.card + section.card, .dash-section + section.card, .grid + section.card { margin-top: 1.5rem; }
 .stat { font-size: 2.3rem; font-weight: 750; letter-spacing: -.03em; margin: .1rem 0 0; line-height: 1.1; }
 .stat-card { position: relative; overflow: hidden; }
 .stat-card .stat-icon {
@@ -230,6 +239,26 @@ details form { padding-top: .4rem; }
 .row-actions { display: flex; gap: .4rem; justify-content: flex-end; align-items: center; }
 .page-head + .dash-section { margin-top: 0; }
 textarea { resize: vertical; }
+
+/* ---------- Budget submission guidance ---------- */
+.submit-guide { margin-top: 1.5rem; }
+.steps { list-style: none; margin: .25rem 0 1.25rem; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .9rem; }
+.steps li { display: flex; gap: .75rem; align-items: flex-start; }
+.steps li strong { display: block; }
+.steps li small { color: var(--muted); }
+.step-no {
+  width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  font-weight: 700; font-size: .85rem; background: var(--primary-soft); color: var(--primary);
+}
+.step-no .icon { width: 15px; height: 15px; vertical-align: 0; }
+.stepper { list-style: none; margin: 0 0 1rem; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; font-size: .92rem; }
+.stepper li { display: inline-flex; align-items: center; gap: .5rem; color: var(--muted); }
+.stepper li a { color: inherit; }
+.stepper li.done .step-no { background: var(--ok-soft); color: var(--ok); }
+.stepper li.current { color: var(--text); font-weight: 600; }
+.stepper li.current .step-no { background: var(--primary); color: #fff; }
+.submit-card { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+td .hint { max-width: 320px; white-space: normal; }
 
 /* ---------- Responsive ---------- */
 @media (max-width: 860px) {

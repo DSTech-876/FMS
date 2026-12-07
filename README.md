@@ -24,9 +24,16 @@ still get the JSON service summary).
 | `/admin/users` | Admins approve (assign role + branch) or reject sign-ups, and issue reset links |
 | `/budgets` | Budget list. Branch Heads / Director HRM&A see their branch's budgets; the Director, Finance & Accounts sees a **review queue** of submitted budgets from every branch; read-only roles see all |
 | `/budgets/new` | Branch users start a monthly, quarterly or yearly budget for their own branch |
+| `/admin/branches` | Admins assign each branch's head. **Whoever is assigned as head can prepare and submit that branch's budgets**, whatever their role; the rights move with the assignment |
 | `/budgets/<id>` | Add/remove line items (blank months spread the annual amount evenly), submit for review; the Director, Finance & Accounts marks it under review and approves, denies or returns it with a comment |
 | `/budgets/<id>/export.xlsx` | Download one budget as an Excel workbook in the `Cash flow.xlsx` layout |
 | `/budgets/export.xlsx` | Download every budget matching the list filters (branch, fiscal year, status) consolidated into one `Cash flow.xlsx`-layout workbook; the filters must resolve to a single fiscal year |
+
+Branch heads get a three-step guide on the dashboard (create a draft → add
+line items → submit for review) and a "Waiting for you to submit" list of
+drafts and returned budgets, including the reviewer's comment. Every page has a
+light/dark mode toggle in the top bar; the choice is remembered per browser and
+defaults to the operating-system setting.
 
 ### Excel export
 Exports reuse `Cash flow.xlsx` as a template, so the downloaded file keeps the

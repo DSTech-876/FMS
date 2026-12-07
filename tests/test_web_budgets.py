@@ -145,3 +145,59 @@ def test_consolidated_export_sums_filtered_budgets_for_one_fiscal_year(web, user
     resp = web.get("/budgets/export.xlsx?state=approved")
     assert resp.status_code == 302
     assert b"nothing to export" in web.get(resp.headers["Location"]).data
+
+
+def test_assigned_branch_head_can_submit_regardless_of_role(web, users, branches, account):
+    """Whoever an admin assigns as a branch's head can submit its budgets."""
+    anad = branches["anad"]
+    web_login(web, "admin")
+    post(web, f"/admin/branches/{anad.id}/edit", name=anad.name, code=anad.code,
+         head_user_id=str(users["viewer"].id))
+    post(web, "/logout")
+
+    web_login(web, "viewer")
+    dashboard = web.get("/dashboard").data
+    assert b"Start a new budget" in dashboard and b"Analytical &amp; Advisory" in dashboard
+    submission = _create_draft(web, account)
+    assert submission.branch_id == anad.id
+    assert b"Waiting for you to submit (1)" in web.get("/dashboard").data
+    post(web, f"/budgets/{submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1200")
+    post(web, f"/budgets/{submission.id}/submit")
+    assert submission.state == "submitted"
+    assert Notification.query.filter_by(
+        recipient_id=users["director_finance"].id, related_entity_id=submission.id
+    ).count() == 1
+    post(web, "/logout")
+
+    # Once replaced as head, the viewer loses the branch-head rights.
+    web_login(web, "admin")
+    post(web, f"/admin/branches/{anad.id}/edit", name=anad.name, code=anad.code,
+         head_user_id=str(users["branch_head_anad"].id))
+    post(web, "/logout")
+    web_login(web, "viewer")
+    assert web.get("/budgets/new").status_code == 403
+
+
+def test_returned_budget_shows_reviewer_comment_to_branch_head(web, users, account):
+    web_login(web, "branch_head_hrma")
+    submission = _create_draft(web, account)
+    post(web, f"/budgets/{submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1200")
+    post(web, f"/budgets/{submission.id}/submit")
+    assert b"waiting for a decision" in web.get(f"/budgets/{submission.id}").data
+    post(web, "/logout")
+
+    web_login(web, "director_finance")
+    post(web, f"/budgets/{submission.id}/decide", decision="return", comment="Split salaries by month")
+    post(web, "/logout")
+
+    web_login(web, "branch_head_hrma")
+    assert b"Split salaries by month" in web.get("/dashboard").data
+    page = web.get(f"/budgets/{submission.id}").data
+    assert b"Returned for revision by director_finance" in page and b"Resubmit for review" in page
+
+
+def test_theme_toggle_is_on_every_page(client, users):
+    page = client.get("/login").data
+    assert b"data-theme-toggle" in page and b"theme.js" in page

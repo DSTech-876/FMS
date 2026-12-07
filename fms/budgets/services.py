@@ -15,7 +15,7 @@ from ..models import (
     DecisionHistory,
 )
 from ..models.budget import ACTIVE_STATES
-from ..rbac import Permission, Role, user_has_permission
+from ..rbac import Permission, Role, is_assigned_branch_head, user_has_permission
 from ..audit import record_audit
 from ..notifications import notify
 
@@ -33,9 +33,9 @@ class BudgetError(Exception):
 
 def _is_branch_authority(user, branch_id: int) -> bool:
     """True if `user` may create/edit/submit budgets for `branch_id`."""
-    if user.role == Role.BRANCH_HEAD.value or user.role == Role.DIRECTOR_HRMA.value:
-        return user.branch_id == branch_id
-    return False
+    if user.role in (Role.BRANCH_HEAD.value, Role.DIRECTOR_HRMA.value) and user.branch_id == branch_id:
+        return True
+    return is_assigned_branch_head(user, branch_id)
 
 
 def create_submission(user, branch_id: int, period_type: str, fiscal_year: str, period_index: int) -> BudgetSubmission:

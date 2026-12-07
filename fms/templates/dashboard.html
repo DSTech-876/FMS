@@ -56,22 +56,50 @@
     <h2>Your account</h2>
     <dl>
       <dt>Role</dt><dd>{{ role_label(current_user.role) }}</dd>
+      {% if headed_branch %}<dt>Head of</dt><dd>{{ headed_branch.name }}</dd>{% endif %}
       <dt>Branch</dt><dd>{{ current_user.branch.name if current_user.branch else "—" }}</dd>
       <dt>Email</dt><dd>{{ current_user.email }}</dd>
     </dl>
   </section>
 </div>
 
-{% if budget_counts %}
+{% if can_submit_budget and current_user.branch %}
+<section class="card submit-guide">
+  <h2>{{ icon('budget') }}Submit {{ current_user.branch.name }}'s budget</h2>
+  <ol class="steps">
+    <li><span class="step-no">1</span><div><strong>Create a draft</strong><small>Pick the period (month, quarter or full year) and fiscal year.</small></div></li>
+    <li><span class="step-no">2</span><div><strong>Add line items</strong><small>Choose an account and enter the annual amount — months are spread for you.</small></div></li>
+    <li><span class="step-no">3</span><div><strong>Submit for review</strong><small>The Director, Finance &amp; Accounts is notified straight away.</small></div></li>
+  </ol>
+  <a class="button primary" href="{{ url_for('web.budgets_new') }}">{{ icon('plus') }}Start a new budget</a>
+</section>
+
+{% if to_submit %}
 <div class="dash-section">
-  <h2>Budget submissions across all branches</h2>
-  <ul class="state-list">
-    {% for state, label in budget_state_labels.items() %}
-    <li><strong>{{ budget_counts.get(state, 0) }}</strong>{{ label }}</li>
+  <h2>Waiting for you to submit ({{ to_submit|length }})</h2>
+  <p class="muted">Drafts and budgets returned for revision. Open one, finish it, then press <strong>Submit for review</strong>.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>#</th><th>Period</th><th>Fiscal year</th><th>Status</th><th class="num">Line items</th><th></th></tr></thead>
+    <tbody>
+    {% for s in to_submit %}
+      {% set last = s.decisions[-1] if s.decisions else None %}
+      <tr>
+        <td>{{ s.id }}</td>
+        <td>{{ period_label(s) }}</td>
+        <td>{{ s.fiscal_year }}</td>
+        <td><span class="badge {{ state_badge(s.state) }}">{{ budget_state_labels.get(s.state, s.state) }}</span>
+          {% if s.state == 'returned_for_revision' and last and last.comment %}<small class="hint">Finance: “{{ last.comment }}”</small>{% endif %}</td>
+        <td class="num">{{ s.line_items|length }}</td>
+        <td class="num"><a class="button small primary" href="{{ url_for('web.budgets_detail', submission_id=s.id) }}">
+          {% if s.state == 'returned_for_revision' %}Revise &amp; resubmit{% else %}Continue &amp; submit{% endif %} →</a></td>
+      </tr>
     {% endfor %}
-  </ul>
-  <p><a href="{{ url_for('web.budgets_list') }}">View all budget submissions →</a></p>
+    </tbody>
+  </table>
+  </div>
 </div>
+{% endif %}
 {% endif %}
 
 {% if own_branch_counts %}
@@ -82,14 +110,23 @@
     <li><strong>{{ own_branch_counts.get(state, 0) }}</strong>{{ label }}</li>
     {% endfor %}
   </ul>
-  <p>
-    {% if can_submit_budget %}<a href="{{ url_for('web.budgets_new') }}">Prepare a new budget →</a> · {% endif %}
-    <a href="{{ url_for('web.budgets_list') }}">View your branch's budgets →</a>
-  </p>
+  <p><a href="{{ url_for('web.budgets_list') }}">View your branch's budgets →</a></p>
 </div>
-{% elif can_submit_budget %}
+{% elif can_submit_budget and not current_user.branch %}
 <div class="dash-section">
   <div class="alert alert-info" role="status"><div>You are not assigned to a branch yet. Contact an administrator to assign one before you can submit a budget.</div></div>
+</div>
+{% endif %}
+
+{% if budget_counts %}
+<div class="dash-section">
+  <h2>Budget submissions across all branches</h2>
+  <ul class="state-list">
+    {% for state, label in budget_state_labels.items() %}
+    <li><strong>{{ budget_counts.get(state, 0) }}</strong>{{ label }}</li>
+    {% endfor %}
+  </ul>
+  <p><a href="{{ url_for('web.budgets_list') }}">View all budget submissions →</a></p>
 </div>
 {% endif %}
 {% endblock %}
