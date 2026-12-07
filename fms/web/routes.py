@@ -1,5 +1,6 @@
 import os
 import re
+from datetime import datetime, timezone
 from functools import wraps
 
 from flask import (
@@ -18,7 +19,9 @@ from .security import (
 )
 from ..audit import record_audit
 from ..extensions import db
-from ..models import Branch, BudgetSubmission, Notification, User
+from ..models import (
+    AuditLog, Branch, BudgetSubmission, DecisionHistory, Notification, User,
+)
 from ..models.budget import BudgetState
 from ..notifications import notify
 from ..rbac import Permission, Role, user_has_permission
@@ -384,15 +387,59 @@ def reset_password(token):
     return redirect(url_for("web.login"))
 
 
-@bp.get("/admin/users")
-@_manage_users_required
-def admin_users():
+def _render_users_page(reset_link=None):
     users = User.query.order_by(User.active, User.username).all()
     branches = Branch.query.order_by(Branch.name).all()
     return render_template(
         "admin/users.html", users=users, branches=branches,
-        roles=ROLE_LABELS, branch_roles=BRANCH_ROLES, reset_link=None,
+        roles=ROLE_LABELS, branch_roles=BRANCH_ROLES, reset_link=reset_link,
     )
+
+
+def _user_snapshot(user: User) -> dict:
+    return {
+        "username": user.username, "email": user.email, "role": user.role,
+        "branch_id": user.branch_id, "active": user.active,
+    }
+
+
+def _is_last_active_admin(user: User) -> bool:
+    if user.role != Role.ADMIN.value or not user.active:
+        return False
+    return not User.query.filter(
+        User.role == Role.ADMIN.value, User.active.is_(True), User.id != user.id
+    ).count()
+
+
+def _release_branch_headships(user: User, keep_branch_id: int | None = None) -> list[str]:
+    """Unassign `user` as head of any branch (except `keep_branch_id`),
+    auditing each change. Returns the affected branch names."""
+    released = []
+    query = Branch.query.filter_by(head_user_id=user.id)
+    if keep_branch_id is not None:
+        query = query.filter(Branch.id != keep_branch_id)
+    for branch in query.all():
+        branch.head_user_id = None
+        record_audit(
+            current_user, "BRANCH_UPDATED", "Branch", branch.id,
+            before={"head_user_id": user.id}, after={"head_user_id": None},
+        )
+        released.append(branch.name)
+    return released
+
+
+def _user_has_activity(user: User) -> bool:
+    return bool(
+        BudgetSubmission.query.filter_by(submitted_by_id=user.id).count()
+        or DecisionHistory.query.filter_by(actor_id=user.id).count()
+        or AuditLog.query.filter_by(actor_id=user.id).count()
+    )
+
+
+@bp.get("/admin/users")
+@_manage_users_required
+def admin_users():
+    return _render_users_page()
 
 
 @bp.post("/admin/users/<int:user_id>/activate")
@@ -411,6 +458,7 @@ def admin_activate_user(user_id):
 
     before = {"active": user.active, "role": user.role, "branch_id": user.branch_id}
     user.active = True
+    user.disabled_at = None
     user.role = role
     user.branch_id = branch.id if branch else None
     record_audit(
@@ -436,11 +484,12 @@ def admin_activate_user(user_id):
 @_manage_users_required
 def admin_reject_user(user_id):
     user = db.session.get(User, user_id) or abort(404)
-    if user.active:
-        flash("Only inactive accounts can be rejected.", "error")
+    if not user.is_pending:
+        flash("Only accounts awaiting approval can be rejected.", "error")
         return redirect(url_for("web.admin_users"))
     snapshot = {"username": user.username, "email": user.email, "role": user.role}
     try:
+        Notification.query.filter_by(recipient_id=user.id).delete()
         db.session.delete(user)
         db.session.flush()
     except IntegrityError:
@@ -466,13 +515,189 @@ def admin_reset_link(user_id):
     link = _external_url("web.reset_password", token=make_reset_token(user))
     record_audit(current_user, "PASSWORD_RESET_LINK_ISSUED", "User", user.id)
     db.session.commit()
-    users = User.query.order_by(User.active, User.username).all()
-    branches = Branch.query.order_by(Branch.name).all()
-    return render_template(
-        "admin/users.html", users=users, branches=branches,
-        roles=ROLE_LABELS, branch_roles=BRANCH_ROLES,
-        reset_link={"username": user.username, "url": link},
+    return _render_users_page(reset_link={"username": user.username, "url": link})
+
+
+@bp.post("/admin/users/<int:user_id>/edit")
+@_manage_users_required
+def admin_edit_user(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    if user.is_pending:
+        flash("Approve or reject pending accounts instead of editing them.", "error")
+        return redirect(url_for("web.admin_users"))
+
+    username = request.form.get("username", "").strip()
+    email = request.form.get("email", "").strip().lower()
+    role = request.form.get("role", "")
+    branch_id = request.form.get("branch_id", "")
+
+    errors = []
+    if not USERNAME_RE.match(username):
+        errors.append(
+            "Username must be 3-80 characters: letters, numbers, dot, dash or underscore."
+        )
+    if not EMAIL_RE.match(email) or len(email) > 255:
+        errors.append("Enter a valid email address.")
+    if role not in ROLE_LABELS:
+        errors.append("Select a valid role.")
+    branch = None
+    if branch_id:
+        branch = db.session.get(Branch, int(branch_id)) if branch_id.isdigit() else None
+        if branch is None:
+            errors.append("Select a valid branch.")
+    if role in BRANCH_ROLES and branch is None:
+        errors.append(f"A branch is required for the {ROLE_LABELS[role]} role.")
+    if role != user.role:
+        if user.id == current_user.id:
+            errors.append("You cannot change your own role.")
+        elif _is_last_active_admin(user):
+            errors.append("At least one active administrator is required.")
+    if not errors:
+        others = User.query.filter(User.id != user.id)
+        if others.filter(func.lower(User.username) == username.lower()).first():
+            errors.append("That username is already taken.")
+        if others.filter(func.lower(User.email) == email).first():
+            errors.append("An account with that email already exists.")
+    if errors:
+        for message in errors:
+            flash(message, "error")
+        return redirect(url_for("web.admin_users"))
+
+    before = _user_snapshot(user)
+    user.username = username
+    user.email = email
+    user.role = role
+    user.branch_id = branch.id if branch else None
+    after = _user_snapshot(user)
+    if after == before:
+        flash(f"No changes made to '{user.username}'.", "info")
+        return redirect(url_for("web.admin_users"))
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash("That username or email is already registered.", "error")
+        return redirect(url_for("web.admin_users"))
+
+    changed = sorted(k for k in after if after[k] != before[k])
+    record_audit(
+        current_user, "USER_UPDATED", "User", user.id,
+        before={k: before[k] for k in changed}, after={k: after[k] for k in changed},
     )
+    released = []
+    if user.branch_id != before["branch_id"]:
+        released = _release_branch_headships(user, keep_branch_id=user.branch_id)
+    if user.active:
+        branch_name = branch.name if branch else "no branch"
+        notify(
+            user, "admin_change",
+            "An administrator updated your account: role "
+            f"{ROLE_LABELS[role]}, {branch_name}.",
+            related_entity_type="User", related_entity_id=user.id,
+        )
+    db.session.commit()
+    message = f"Updated '{user.username}'."
+    if released:
+        message += f" No longer head of: {', '.join(released)}."
+    flash(message, "success")
+    return redirect(url_for("web.admin_users"))
+
+
+@bp.post("/admin/users/<int:user_id>/disable")
+@_manage_users_required
+def admin_disable_user(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    if not user.active:
+        flash("Only active accounts can be disabled.", "error")
+        return redirect(url_for("web.admin_users"))
+    if user.id == current_user.id:
+        flash("You cannot disable your own account.", "error")
+        return redirect(url_for("web.admin_users"))
+    if _is_last_active_admin(user):
+        flash("At least one active administrator is required.", "error")
+        return redirect(url_for("web.admin_users"))
+
+    user.active = False
+    user.disabled_at = datetime.now(timezone.utc)
+    record_audit(
+        current_user, "USER_DISABLED", "User", user.id,
+        before={"active": True}, after={"active": False},
+    )
+    released = _release_branch_headships(user)
+    db.session.commit()
+    message = f"Disabled '{user.username}'. They can no longer sign in."
+    if released:
+        message += f" No longer head of: {', '.join(released)}."
+    flash(message, "success")
+    return redirect(url_for("web.admin_users"))
+
+
+@bp.post("/admin/users/<int:user_id>/enable")
+@_manage_users_required
+def admin_enable_user(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    if user.active or user.is_pending:
+        flash("Only disabled accounts can be re-enabled.", "error")
+        return redirect(url_for("web.admin_users"))
+    if user.role in BRANCH_ROLES and user.branch_id is None:
+        flash(
+            f"Assign a branch before re-enabling a {ROLE_LABELS[user.role]}.", "error"
+        )
+        return redirect(url_for("web.admin_users"))
+
+    user.active = True
+    user.disabled_at = None
+    record_audit(
+        current_user, "USER_ENABLED", "User", user.id,
+        before={"active": False}, after={"active": True},
+    )
+    notify(
+        user, "admin_change", "Your account has been re-enabled.",
+        related_entity_type="User", related_entity_id=user.id,
+    )
+    db.session.commit()
+    flash(f"Re-enabled '{user.username}'.", "success")
+    return redirect(url_for("web.admin_users"))
+
+
+@bp.post("/admin/users/<int:user_id>/delete")
+@_manage_users_required
+def admin_delete_user(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    if user.id == current_user.id:
+        flash("You cannot delete your own account.", "error")
+        return redirect(url_for("web.admin_users"))
+    if _is_last_active_admin(user):
+        flash("At least one active administrator is required.", "error")
+        return redirect(url_for("web.admin_users"))
+    # Budgets, decisions and audit entries must keep pointing at a real
+    # account, so users with recorded activity are disabled, not deleted.
+    if _user_has_activity(user):
+        flash(
+            f"'{user.username}' has activity on record and cannot be deleted. "
+            "Disable the account instead.",
+            "error",
+        )
+        return redirect(url_for("web.admin_users"))
+
+    snapshot = _user_snapshot(user)
+    _release_branch_headships(user)
+    Notification.query.filter_by(recipient_id=user.id).delete()
+    try:
+        db.session.delete(user)
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash(
+            f"'{snapshot['username']}' has activity on record and cannot be deleted. "
+            "Disable the account instead.",
+            "error",
+        )
+        return redirect(url_for("web.admin_users"))
+    record_audit(current_user, "USER_DELETED", "User", user_id, before=snapshot)
+    db.session.commit()
+    flash(f"Deleted account '{snapshot['username']}'.", "success")
+    return redirect(url_for("web.admin_users"))
 
 
 @bp.get("/admin/branches")

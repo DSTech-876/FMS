@@ -21,7 +21,7 @@ still get the JSON service summary).
 | `/forgot-password` | Request a password reset (same response whether or not the account exists) |
 | `/reset-password/<token>` | Choose a new password. Links are signed, expire after 1 hour and work once |
 | `/dashboard` | Landing page after sign-in |
-| `/admin/users` | Admins approve (assign role + branch) or reject sign-ups, and issue reset links |
+| `/admin/users` | Admins approve (assign role + branch) or reject sign-ups, edit users (username, email, role, branch), disable/re-enable or delete accounts, and issue reset links. See [User administration](#user-administration) |
 | `/budgets` | Budget list. Branch Heads / Director HRM&A see their branch's budgets; the Director, Finance & Accounts sees a **review queue** of submitted budgets from every branch; read-only roles see all |
 | `/budgets/new` | Branch users start a monthly, quarterly or yearly budget for their own branch |
 | `/admin/branches` | Admins assign each branch's head. **Whoever is assigned as head can prepare and submit that branch's budgets**, whatever their role; the rights move with the assignment |
@@ -65,6 +65,20 @@ Web settings (all optional, set in `.env`):
 
 All web forms are CSRF-protected; sign-up, approval, rejection and password
 resets are written to the audit log.
+
+### User administration
+Every action on `/admin/users` is written to the audit log with the acting
+administrator, and before/after values where relevant:
+
+| Action | Audit entry | Notes |
+|---|---|---|
+| Edit | `USER_UPDATED` (changed fields only) | Usernames/emails must stay unique; Branch Head and Director, HRM&A need a branch. Admins cannot change their own role. Moving a branch head to another branch unassigns them as head of the old one (`BRANCH_UPDATED`) |
+| Disable | `USER_DISABLED` | The user is signed out immediately and cannot sign in; any branch-head assignment is cleared (`BRANCH_UPDATED`) |
+| Enable | `USER_ENABLED` | Restores a disabled account with its existing role and branch |
+| Delete | `USER_DELETED` (snapshot of the account) | Only for accounts with no budgets, decisions or audit-log activity of their own — disable those instead so the history keeps pointing at a real account. Their notifications are removed |
+
+Administrators cannot disable or delete their own account, and the last active
+administrator can never be removed.
 
 ## Stack
 - Python 3.12, Flask, Flask-SQLAlchemy, Flask-Migrate (Alembic), Flask-Login
