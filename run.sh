@@ -35,6 +35,11 @@ fi
 
 export FLASK_APP=wsgi.py
 
+# Bring the schema up to date before serving, so code that expects a new
+# column never runs against an old database (e.g. after a manual checkout).
+echo "==> Applying database migrations"
+flask db upgrade
+
 exec gunicorn \
   --bind "${FMS_BIND_HOST}:${FMS_PORT}" \
   --workers "${FMS_WORKERS}" \
