@@ -1,0 +1,29 @@
+{% extends "auth/_layout.html" %}
+{% block title %}Request an account{% endblock %}
+{% block heading %}Request an account{% endblock %}
+{% block subheading %}<p class="muted">An administrator will review your request and assign your role before you can sign in.</p>{% endblock %}
+{% block form %}
+<form method="post" action="{{ url_for('web.signup') }}" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="username">Username</label>
+  <input id="username" name="username" value="{{ form.username }}" autocomplete="username" required autofocus
+         pattern="[A-Za-z0-9_.\-]{3,80}">
+  <small class="hint">3–80 characters: letters, numbers, dot, dash or underscore.</small>
+  <label for="email">Work email</label>
+  <input id="email" name="email" type="email" value="{{ form.email }}" autocomplete="email" required>
+  <label for="branch_id">Branch <span class="muted">(optional)</span></label>
+  <select id="branch_id" name="branch_id">
+    <option value="">— Select your branch —</option>
+    {% for b in branches %}
+    <option value="{{ b.id }}" {% if form.branch_id == b.id|string %}selected{% endif %}>{{ b.name }}</option>
+    {% endfor %}
+  </select>
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" required>
+  <small class="hint">At least {{ config.PASSWORD_MIN_LENGTH }} characters, mixing letters with numbers or symbols.</small>
+  <label for="confirm_password">Confirm password</label>
+  <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+  <button type="submit" class="primary">Submit request</button>
+</form>
+<p class="footer-link">Already have an account? <a href="{{ url_for('web.login') }}">Sign in</a></p>
+{% endblock %}

@@ -1,4 +1,5 @@
-from flask import Flask
+from flask import Flask, abort, redirect, request, url_for
+from flask_login import current_user
 
 from .config import Config
 from .extensions import db, migrate, login_manager
@@ -18,20 +19,36 @@ def create_app(config_object: type = Config) -> Flask:
     def load_user(user_id):
         return db.session.get(User, int(user_id))
 
+    @login_manager.unauthorized_handler
+    def unauthorized():
+        # The JSON API keeps answering 401; browser pages redirect to sign-in.
+        if request.path.startswith("/api/"):
+            abort(401)
+        return redirect(url_for("web.login", next=request.full_path.rstrip("?")))
+
     from .auth import bp as auth_bp
     from .branches import bp as branches_bp
     from .budgets import bp as budgets_bp
     from .notifications import bp as notifications_bp
     from .audit import bp as audit_bp
+    from .web import bp as web_bp
+    from .web.security import csrf_token
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(branches_bp)
     app.register_blueprint(budgets_bp)
     app.register_blueprint(notifications_bp)
     app.register_blueprint(audit_bp)
+    app.register_blueprint(web_bp)
+    app.jinja_env.globals["csrf_token"] = csrf_token
 
     @app.get("/")
     def index():
+        # Browsers get the web UI; API clients (curl, scripts) keep the JSON summary.
+        best = request.accept_mimetypes.best_match(["application/json", "text/html"])
+        if best == "text/html":
+            target = "web.dashboard" if current_user.is_authenticated else "web.login"
+            return redirect(url_for(target))
         return {
             "service": "Government Chemist FMS",
             "status": "ok",

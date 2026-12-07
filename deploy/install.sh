@@ -80,6 +80,13 @@ FMS_SECRET_KEY=${secret}
 # Relative SQLite paths resolve inside ./instance/
 FMS_DATABASE_URL=sqlite:///fms.db
 FMS_BRANCH=${FMS_BRANCH}
+# Optional: public URL and SMTP for emailed password-reset links. Without
+# SMTP, admins issue reset links from the Users page instead.
+#FMS_BASE_URL=http://<server-ip>:${FMS_PORT:-8088}
+#FMS_SMTP_HOST=
+#FMS_SMTP_USER=
+#FMS_SMTP_PASSWORD=
+#FMS_MAIL_FROM=fms@example.gov
 ENV
   chown "${FMS_USER}:${FMS_GROUP}" .env
   chmod 600 .env

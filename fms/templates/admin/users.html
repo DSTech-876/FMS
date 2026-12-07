@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Users</h1>
+{% if reset_link %}
+<div class="alert alert-info">
+  <p>Password reset link for <strong>{{ reset_link.username }}</strong>. Share it with the user directly;
+     it expires in {{ config.PASSWORD_RESET_MAX_AGE // 60 }} minutes and works once.</p>
+  <input class="copy" readonly value="{{ reset_link.url }}" onclick="this.select()">
+</div>
+{% endif %}
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr><th>Username</th><th>Email</th><th>Status</th><th>Role</th><th>Branch</th><th>Actions</th></tr>
+  </thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.username }}</td>
+      <td>{{ u.email }}</td>
+      <td>{% if u.active %}<span class="badge ok">Active</span>{% else %}<span class="badge warn">Pending / inactive</span>{% endif %}</td>
+      {% if u.active %}
+      <td>{{ role_label(u.role) }}</td>
+      <td>{{ u.branch.name if u.branch else "—" }}</td>
+      <td>
+        <form method="post" action="{{ url_for('web.admin_reset_link', user_id=u.id) }}" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="small">Issue reset link</button>
+        </form>
+      </td>
+      {% else %}
+      <td colspan="3">
+        <form method="post" action="{{ url_for('web.admin_activate_user', user_id=u.id) }}" class="inline approve">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <select name="role" required aria-label="Role">
+            <option value="">Role…</option>
+            {% for value, label in roles.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+          </select>
+          <select name="branch_id" aria-label="Branch">
+            <option value="">No branch</option>
+            {% for b in branches %}<option value="{{ b.id }}" {% if u.branch_id == b.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+          </select>
+          <button type="submit" class="small primary">Approve</button>
+        </form>
+        <form method="post" action="{{ url_for('web.admin_reject_user', user_id=u.id) }}" class="inline"
+              onsubmit="return confirm('Reject and delete {{ u.username }}?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="small danger">Reject</button>
+        </form>
+      </td>
+      {% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted">Branch Head and Director, HRM&amp;A roles require a branch.</p>
+{% endblock %}

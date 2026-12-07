@@ -1,0 +1,370 @@
+from functools import wraps
+
+from flask import (
+    abort, current_app, flash, redirect, render_template, request, url_for,
+)
+from flask_login import current_user, login_required, login_user, logout_user
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from . import bp
+from .mail import mail_enabled, send_mail
+from .security import (
+    EMAIL_RE, USERNAME_RE, is_safe_next, load_reset_token, make_reset_token,
+    password_problems, verify_csrf,
+)
+from ..audit import record_audit
+from ..extensions import db
+from ..models import Branch, Notification, User
+from ..notifications import notify
+from ..rbac import Permission, Role, user_has_permission
+
+# Roles whose budgets are scoped to a branch, so activation must pick one.
+BRANCH_ROLES = {Role.BRANCH_HEAD.value, Role.DIRECTOR_HRMA.value}
+ROLE_LABELS = {
+    Role.ADMIN.value: "Administrator",
+    Role.GOVERNMENT_CHEMIST.value: "Government Chemist",
+    Role.DEPUTY_GOVERNMENT_CHEMIST.value: "Deputy Government Chemist",
+    Role.DIRECTOR_FINANCE.value: "Director, Finance & Accounts",
+    Role.DIRECTOR_HRMA.value: "Director, HRM&A",
+    Role.BRANCH_HEAD.value: "Branch Head",
+    Role.VIEWER.value: "Viewer",
+}
+_DUMMY_HASH = generate_password_hash("fms-timing-equaliser")
+RESET_SENT_MESSAGE = (
+    "If an active account matches what you entered, password reset "
+    "instructions have been sent. If you do not receive an email, contact "
+    "your system administrator."
+)
+
+
+@bp.before_request
+def _csrf_protect():
+    if request.method == "POST":
+        verify_csrf()
+
+
+@bp.app_context_processor
+def _inject_helpers():
+    return {
+        "role_label": lambda role: ROLE_LABELS.get(role, role),
+        "can_manage_users": user_has_permission(current_user, Permission.MANAGE_USERS),
+        "signup_enabled": current_app.config["ALLOW_SIGNUP"],
+    }
+
+
+@bp.errorhandler(400)
+@bp.errorhandler(403)
+@bp.errorhandler(404)
+def _error_page(error):
+    return render_template("error.html", error=error), error.code
+
+
+def _manage_users_required(view):
+    @wraps(view)
+    @login_required
+    def wrapped(*args, **kwargs):
+        if not user_has_permission(current_user, Permission.MANAGE_USERS):
+            abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def _active_admins():
+    return User.query.filter_by(role=Role.ADMIN.value, active=True).all()
+
+
+def _external_url(endpoint: str, **values) -> str:
+    base = current_app.config["BASE_URL"]
+    if base:
+        return base + url_for(endpoint, **values)
+    return url_for(endpoint, _external=True, **values)
+
+
+def _find_user(identifier: str) -> User | None:
+    identifier = identifier.strip()
+    if not identifier:
+        return None
+    return User.query.filter(
+        or_(User.username == identifier, func.lower(User.email) == identifier.lower())
+    ).first()
+
+
+@bp.get("/dashboard")
+@login_required
+def dashboard():
+    unread = Notification.query.filter_by(
+        recipient_id=current_user.id, read_at=None
+    ).count()
+    pending = (
+        User.query.filter_by(active=False).count()
+        if user_has_permission(current_user, Permission.MANAGE_USERS) else 0
+    )
+    return render_template("dashboard.html", unread=unread, pending=pending)
+
+
+@bp.route("/login", methods=["GET", "POST"])
+def login():
+    next_url = request.values.get("next")
+    if not is_safe_next(next_url):
+        next_url = None
+    if current_user.is_authenticated:
+        return redirect(next_url or url_for("web.dashboard"))
+
+    identifier = ""
+    if request.method == "POST":
+        identifier = request.form.get("identifier", "").strip()
+        password = request.form.get("password", "")
+        user = _find_user(identifier)
+        if user is None:
+            # Spend the same hashing time as a real check so response timing
+            # does not reveal which usernames exist.
+            check_password_hash(_DUMMY_HASH, password)
+            flash("Invalid username/email or password.", "error")
+        elif not user.check_password(password):
+            flash("Invalid username/email or password.", "error")
+        elif not user.active:
+            flash(
+                "Your account is awaiting administrator approval or has been "
+                "disabled. Contact your system administrator.",
+                "warning",
+            )
+        else:
+            login_user(user, remember=bool(request.form.get("remember")))
+            return redirect(next_url or url_for("web.dashboard"))
+        return render_template("auth/login.html", identifier=identifier, next=next_url), 401
+
+    return render_template("auth/login.html", identifier=identifier, next=next_url)
+
+
+@bp.post("/logout")
+def logout():
+    logout_user()
+    flash("You have been signed out.", "success")
+    return redirect(url_for("web.login"))
+
+
+@bp.route("/signup", methods=["GET", "POST"])
+def signup():
+    if not current_app.config["ALLOW_SIGNUP"]:
+        abort(404)
+    if current_user.is_authenticated:
+        return redirect(url_for("web.dashboard"))
+
+    branches = Branch.query.order_by(Branch.name).all()
+    form = {
+        "username": request.form.get("username", "").strip(),
+        "email": request.form.get("email", "").strip().lower(),
+        "branch_id": request.form.get("branch_id", ""),
+    }
+    if request.method == "GET":
+        return render_template("auth/signup.html", form=form, branches=branches)
+
+    errors = []
+    if not USERNAME_RE.match(form["username"]):
+        errors.append(
+            "Username must be 3-80 characters: letters, numbers, dot, dash or underscore."
+        )
+    if not EMAIL_RE.match(form["email"]) or len(form["email"]) > 255:
+        errors.append("Enter a valid email address.")
+    errors += password_problems(
+        request.form.get("password", ""), request.form.get("confirm_password", "")
+    )
+    branch = None
+    if form["branch_id"]:
+        branch = db.session.get(Branch, int(form["branch_id"])) if form["branch_id"].isdigit() else None
+        if branch is None:
+            errors.append("Select a valid branch.")
+    if not errors:
+        if User.query.filter(func.lower(User.username) == form["username"].lower()).first():
+            errors.append("That username is already taken.")
+        if User.query.filter(func.lower(User.email) == form["email"]).first():
+            errors.append("An account with that email already exists.")
+    if errors:
+        for message in errors:
+            flash(message, "error")
+        return render_template("auth/signup.html", form=form, branches=branches), 400
+
+    # New accounts get the least-privileged role and stay inactive until an
+    # administrator approves them and assigns the real role/branch.
+    user = User(
+        username=form["username"], email=form["email"], role=Role.VIEWER.value,
+        branch_id=branch.id if branch else None, active=False,
+    )
+    user.set_password(request.form["password"])
+    db.session.add(user)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash("That username or email is already registered.", "error")
+        return render_template("auth/signup.html", form=form, branches=branches), 400
+
+    record_audit(
+        None, "USER_SIGNUP", "User", user.id,
+        after={"username": user.username, "email": user.email,
+               "requested_branch_id": user.branch_id},
+    )
+    for admin in _active_admins():
+        notify(
+            admin, "admin_change",
+            f"New account '{user.username}' is awaiting approval.",
+            related_entity_type="User", related_entity_id=user.id,
+        )
+    db.session.commit()
+    flash(
+        "Account created. An administrator must approve it before you can sign in.",
+        "success",
+    )
+    return redirect(url_for("web.login"))
+
+
+@bp.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "GET":
+        return render_template("auth/forgot_password.html")
+
+    user = _find_user(request.form.get("identifier", ""))
+    if user is not None and user.active:
+        record_audit(None, "PASSWORD_RESET_REQUESTED", "User", user.id)
+        delivered = False
+        if mail_enabled():
+            minutes = current_app.config["PASSWORD_RESET_MAX_AGE"] // 60
+            link = _external_url("web.reset_password", token=make_reset_token(user))
+            delivered = send_mail(
+                user.email, "FMS password reset",
+                f"Hello {user.username},\n\n"
+                f"Use the link below to choose a new FMS password. It expires in "
+                f"{minutes} minutes and can be used once.\n\n{link}\n\n"
+                "If you did not request this, you can ignore this email.\n",
+            )
+        if not delivered:
+            for admin in _active_admins():
+                if admin.id != user.id:
+                    notify(
+                        admin, "admin_change",
+                        f"'{user.username}' requested a password reset. Issue a "
+                        "reset link from the Users page.",
+                        related_entity_type="User", related_entity_id=user.id,
+                    )
+        db.session.commit()
+
+    flash(RESET_SENT_MESSAGE, "info")
+    return redirect(url_for("web.login"))
+
+
+@bp.route("/reset-password/<token>", methods=["GET", "POST"])
+def reset_password(token):
+    user = load_reset_token(token)
+    if user is None:
+        return render_template("auth/reset_password.html", invalid=True), 400
+    if request.method == "GET":
+        return render_template("auth/reset_password.html", invalid=False)
+
+    password = request.form.get("password", "")
+    problems = password_problems(password, request.form.get("confirm_password", ""))
+    if problems:
+        for message in problems:
+            flash(message, "error")
+        return render_template("auth/reset_password.html", invalid=False), 400
+
+    user.set_password(password)
+    record_audit(user, "PASSWORD_RESET", "User", user.id)
+    db.session.commit()
+    if current_user.is_authenticated:
+        logout_user()
+    flash("Your password has been reset. Please sign in.", "success")
+    return redirect(url_for("web.login"))
+
+
+@bp.get("/admin/users")
+@_manage_users_required
+def admin_users():
+    users = User.query.order_by(User.active, User.username).all()
+    branches = Branch.query.order_by(Branch.name).all()
+    return render_template(
+        "admin/users.html", users=users, branches=branches,
+        roles=ROLE_LABELS, branch_roles=BRANCH_ROLES, reset_link=None,
+    )
+
+
+@bp.post("/admin/users/<int:user_id>/activate")
+@_manage_users_required
+def admin_activate_user(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    role = request.form.get("role", "")
+    branch_id = request.form.get("branch_id", "")
+    if role not in ROLE_LABELS:
+        flash("Select a valid role.", "error")
+        return redirect(url_for("web.admin_users"))
+    branch = db.session.get(Branch, int(branch_id)) if branch_id.isdigit() else None
+    if role in BRANCH_ROLES and branch is None:
+        flash(f"A branch is required for the {ROLE_LABELS[role]} role.", "error")
+        return redirect(url_for("web.admin_users"))
+
+    before = {"active": user.active, "role": user.role, "branch_id": user.branch_id}
+    user.active = True
+    user.role = role
+    user.branch_id = branch.id if branch else None
+    record_audit(
+        current_user, "USER_ACTIVATED", "User", user.id, before=before,
+        after={"active": True, "role": role, "branch_id": user.branch_id},
+    )
+    notify(
+        user, "admin_change",
+        f"Your account was approved with the role {ROLE_LABELS[role]}.",
+        related_entity_type="User", related_entity_id=user.id,
+    )
+    db.session.commit()
+    send_mail(
+        user.email, "FMS account approved",
+        f"Hello {user.username},\n\nYour FMS account has been approved. "
+        f"Sign in at {_external_url('web.login')}\n",
+    )
+    flash(f"Activated '{user.username}' as {ROLE_LABELS[role]}.", "success")
+    return redirect(url_for("web.admin_users"))
+
+
+@bp.post("/admin/users/<int:user_id>/reject")
+@_manage_users_required
+def admin_reject_user(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    if user.active:
+        flash("Only inactive accounts can be rejected.", "error")
+        return redirect(url_for("web.admin_users"))
+    snapshot = {"username": user.username, "email": user.email, "role": user.role}
+    try:
+        db.session.delete(user)
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        flash(
+            f"'{snapshot['username']}' has activity on record and cannot be deleted.",
+            "error",
+        )
+        return redirect(url_for("web.admin_users"))
+    record_audit(current_user, "USER_REJECTED", "User", user_id, before=snapshot)
+    db.session.commit()
+    flash(f"Rejected and removed account '{snapshot['username']}'.", "success")
+    return redirect(url_for("web.admin_users"))
+
+
+@bp.post("/admin/users/<int:user_id>/reset-link")
+@_manage_users_required
+def admin_reset_link(user_id):
+    user = db.session.get(User, user_id) or abort(404)
+    if not user.active:
+        flash("Activate the account before issuing a reset link.", "error")
+        return redirect(url_for("web.admin_users"))
+    link = _external_url("web.reset_password", token=make_reset_token(user))
+    record_audit(current_user, "PASSWORD_RESET_LINK_ISSUED", "User", user.id)
+    db.session.commit()
+    users = User.query.order_by(User.active, User.username).all()
+    branches = Branch.query.order_by(Branch.name).all()
+    return render_template(
+        "admin/users.html", users=users, branches=branches,
+        roles=ROLE_LABELS, branch_roles=BRANCH_ROLES,
+        reset_link={"username": user.username, "url": link},
+    )

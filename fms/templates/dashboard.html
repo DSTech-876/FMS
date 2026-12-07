@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Welcome, {{ current_user.username }}</h1>
+<div class="grid">
+  <section class="card">
+    <h2>Your account</h2>
+    <dl>
+      <dt>Role</dt><dd>{{ role_label(current_user.role) }}</dd>
+      <dt>Branch</dt><dd>{{ current_user.branch.name if current_user.branch else "—" }}</dd>
+      <dt>Email</dt><dd>{{ current_user.email }}</dd>
+    </dl>
+  </section>
+  <section class="card">
+    <h2>Notifications</h2>
+    <p class="stat">{{ unread }}</p>
+    <p class="muted">unread</p>
+  </section>
+  {% if can_manage_users %}
+  <section class="card">
+    <h2>Accounts awaiting approval</h2>
+    <p class="stat">{{ pending }}</p>
+    <p><a href="{{ url_for('web.admin_users') }}">Manage users →</a></p>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
