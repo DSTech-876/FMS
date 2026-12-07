@@ -1,5 +1,8 @@
 """Environment-driven configuration. Never hard-code secrets here."""
 import os
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -19,6 +22,10 @@ class Config:
     # Tolerance used when reconciling monthly amounts against the annual total.
     BUDGET_RECONCILIATION_TOLERANCE = float(
         os.environ.get("FMS_BUDGET_TOLERANCE", "0.01")
+    )
+    # Workbook whose layout Excel exports reproduce.
+    CASHFLOW_TEMPLATE = os.environ.get(
+        "FMS_CASHFLOW_TEMPLATE", str(PROJECT_ROOT / "Cash flow.xlsx")
     )
 
     SESSION_COOKIE_HTTPONLY = True

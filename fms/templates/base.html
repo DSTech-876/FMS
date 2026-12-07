@@ -1,36 +1,47 @@
+{% from "_icons.html" import icon %}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1d4ed8">
   <title>{% block title %}FMS{% endblock %} · Government Chemist FMS</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='fms.css') }}">
+  <link rel="stylesheet" href="{{ static_url('fms.css') }}">
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/logo.png') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
+  {% set endpoint = request.endpoint or '' %}
   <header class="topbar">
     <a class="brand" href="{{ url_for('web.dashboard') if current_user.is_authenticated else url_for('web.login') }}">
       <img class="brand-logo" src="{{ url_for('static', filename='img/logo.png') }}" alt="Government Chemist logo">
       Government Chemist <span>FMS</span>
     </a>
     {% if current_user.is_authenticated %}
+    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-hidden="true">
+    <label for="nav-toggle" class="nav-toggle-label" aria-label="Toggle navigation">{{ icon('menu') }}</label>
     <nav>
-      <a href="{{ url_for('web.dashboard') }}">Dashboard</a>
-      {% if can_view_budgets %}<a href="{{ url_for('web.budgets_list') }}">Budgets</a>{% endif %}
-      {% if can_manage_branches %}<a href="{{ url_for('web.admin_branches') }}">Branches</a>{% endif %}
-      {% if can_manage_users %}<a href="{{ url_for('web.admin_users') }}">Users</a>{% endif %}
-      <span class="who">{{ current_user.username }} · {{ role_label(current_user.role) }}</span>
-      <form method="post" action="{{ url_for('web.logout') }}" class="inline">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="link">Sign out</button>
-      </form>
+      <a class="nav-link{% if endpoint == 'web.dashboard' %} active{% endif %}" href="{{ url_for('web.dashboard') }}">{{ icon('home') }}Dashboard</a>
+      {% if can_view_budgets %}<a class="nav-link{% if endpoint.startswith('web.budgets') %} active{% endif %}" href="{{ url_for('web.budgets_list') }}">{{ icon('budget') }}Budgets</a>{% endif %}
+      {% if can_manage_branches %}<a class="nav-link{% if endpoint.startswith('web.admin_') and 'branch' in endpoint %} active{% endif %}" href="{{ url_for('web.admin_branches') }}">{{ icon('branch') }}Branches</a>{% endif %}
+      {% if can_manage_users %}<a class="nav-link{% if endpoint.startswith('web.admin_') and 'user' in endpoint %} active{% endif %}" href="{{ url_for('web.admin_users') }}">{{ icon('users') }}Users</a>{% endif %}
+      <div class="user-chip">
+        <span class="avatar" aria-hidden="true">{{ current_user.username[:2] }}</span>
+        <span class="who"><strong>{{ current_user.username }}</strong><small>{{ role_label(current_user.role) }}</small></span>
+        <form method="post" action="{{ url_for('web.logout') }}" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="link" title="Sign out" aria-label="Sign out">{{ icon('logout') }}</button>
+        </form>
+      </div>
     </nav>
     {% endif %}
   </header>
   <main class="{% block main_class %}container{% endblock %}">
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% for category, message in messages %}
-        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+        <div class="alert alert-{{ category }}" role="alert">
+          <div>{{ message }}</div>
+          <button type="button" class="dismiss" aria-label="Dismiss" onclick="this.parentElement.remove()">&times;</button>
+        </div>
       {% endfor %}
     {% endwith %}
     {% block content %}{% endblock %}

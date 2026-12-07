@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}New budget{% endblock %}
 {% block content %}
+<a class="breadcrumb" href="{{ url_for('web.budgets_list') }}">{{ icon('back') }}Back to budgets</a>
 <h1>New budget</h1>
 <p class="muted">For {{ current_user.branch.name }}. You'll add line items on the next page, then submit it to the Director, Finance &amp; Accounts.</p>
 
@@ -35,5 +37,4 @@
     <button type="submit" class="primary">Create draft</button>
   </form>
 </section>
-<p><a href="{{ url_for('web.budgets_list') }}">← Back to budgets</a></p>
 {% endblock %}

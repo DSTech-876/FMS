@@ -1,11 +1,21 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}Budget #{{ submission.id }}{% endblock %}
 {% set months = range(1, 13) %}
+{% set month_names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"] %}
 {% block content %}
-<p><a href="{{ url_for('web.budgets_list') }}">← Back to budgets</a></p>
-<h1>Budget #{{ submission.id }} · {{ submission.branch.name }}</h1>
-<p class="muted">{{ period_label(submission) }} · FY {{ submission.fiscal_year }}
-  · <span class="badge {{ state_badge(submission.state) }}">{{ state_labels.get(submission.state, submission.state) }}</span></p>
+<a class="breadcrumb" href="{{ url_for('web.budgets_list') }}">{{ icon('back') }}Back to budgets</a>
+<div class="page-head">
+  <div>
+    <h1>Budget #{{ submission.id }} · {{ submission.branch.name }}</h1>
+    <p class="muted">{{ period_label(submission) }} · FY {{ submission.fiscal_year }}
+      · <span class="badge {{ state_badge(submission.state) }}">{{ state_labels.get(submission.state, submission.state) }}</span></p>
+  </div>
+  <div class="page-actions">
+    <a class="button success" href="{{ url_for('web.budgets_export_one', submission_id=submission.id) }}"
+       title="Download in the Cash flow.xlsx layout">{{ icon('download') }}Export to Excel</a>
+  </div>
+</div>
 
 <div class="grid">
   <section class="card">
@@ -15,7 +25,7 @@
       <dt>Created</dt><dd>{{ submission.created_at.strftime("%Y-%m-%d %H:%M") }}</dd>
       <dt>Last updated</dt><dd>{{ submission.updated_at.strftime("%Y-%m-%d %H:%M") }}</dd>
       <dt>Line items</dt><dd>{{ submission.line_items|length }}</dd>
-      <dt>Annual total</dt><dd>{{ "{:,.2f}".format(totals.annual) }}</dd>
+      <dt>Annual total</dt><dd><strong>{{ "{:,.2f}".format(totals.annual) }}</strong></dd>
     </dl>
   </section>
 
@@ -26,11 +36,13 @@
       <p class="muted">Add at least one line item before submitting.</p>
     {% elif validation_errors %}
       <div class="alert alert-warning" role="status">
+        <div>
         <p>Fix these before submitting:</p>
         <ul>{% for e in validation_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        </div>
       </div>
     {% else %}
-      <p class="muted">Ready to send to the Director, Finance &amp; Accounts.</p>
+      <div class="alert alert-success" role="status"><div>Ready to send to the Director, Finance &amp; Accounts.</div></div>
     {% endif %}
     <form method="post" action="{{ url_for('web.budgets_submit', submission_id=submission.id) }}"
           onsubmit="return confirm('Submit this budget for review? You will not be able to edit it unless it is returned.');">
@@ -74,7 +86,7 @@
     <thead>
       <tr>
         <th>Account</th><th>Description</th><th class="num">Annual</th>
-        {% for m in months %}<th class="num">M{{ m }}</th>{% endfor %}
+        {% for name in month_names %}<th class="num">{{ name }}</th>{% endfor %}
         <th class="num">Total</th><th class="num">Balance</th>
         {% if can_edit %}<th></th>{% endif %}
       </tr>
@@ -140,12 +152,12 @@
     <div class="month-grid">
       {% for m in months %}
       <div>
-        <label for="month_{{ m }}">Month {{ m }}</label>
+        <label for="month_{{ m }}">{{ month_names[m - 1] }}</label>
         <input id="month_{{ m }}" name="month_{{ m }}" inputmode="decimal" placeholder="0.00">
       </div>
       {% endfor %}
     </div>
-    <button type="submit" class="primary">Add line item</button>
+    <button type="submit" class="primary">{{ icon('plus') }}Add line item</button>
   </form>
   {% else %}
   <p class="muted">No chart-of-account lines are loaded. Ask an administrator to run the seed script.</p>

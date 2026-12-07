@@ -2,11 +2,14 @@
 {% block title %}Users{% endblock %}
 {% block content %}
 <h1>Users</h1>
+<p class="muted">Approve account requests, assign roles and branches, and issue password reset links.</p>
 {% if reset_link %}
 <div class="alert alert-info">
+  <div>
   <p>Password reset link for <strong>{{ reset_link.username }}</strong>. Share it with the user directly;
      it expires in {{ config.PASSWORD_RESET_MAX_AGE // 60 }} minutes and works once.</p>
   <input class="copy" readonly value="{{ reset_link.url }}" onclick="this.select()">
+  </div>
 </div>
 {% endif %}
 <div class="table-wrap">

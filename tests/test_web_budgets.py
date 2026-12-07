@@ -83,3 +83,65 @@ def test_budget_pages_are_scoped_by_branch_and_role(web, users, account):
     assert web.get("/budgets/new").status_code == 403
     post(web, f"/budgets/{submission.id}/decide", decision="approve")
     assert submission.state == "draft"
+
+
+def _open_xlsx(resp):
+    from io import BytesIO
+
+    import openpyxl
+
+    assert resp.status_code == 200
+    assert resp.mimetype == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return openpyxl.load_workbook(BytesIO(resp.data))
+
+
+def test_budget_exports_in_cash_flow_layout(web, users, account):
+    from fms.models import AuditLog
+
+    web_login(web, "branch_head_hrma")
+    submission = _create_draft(web, account)
+    post(web, f"/budgets/{submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1,200.00")
+
+    wb = _open_xlsx(web.get(f"/budgets/{submission.id}/export.xlsx"))
+    ws = wb.active
+    assert ws.title == "Sheet1" and wb.sheetnames == ["Sheet1"]
+    # Same rows/formulas as Cash flow.xlsx; account 2.1.1.1 lives on row 6.
+    assert (ws["E6"].value, ws["S6"].value, ws["T6"].value) == (
+        "Salaries ( monthly paid staff)", "=SUM(G6:R6)", "=+F6-S6")
+    assert ws["F6"].value == 1200 and [ws.cell(6, c).value for c in range(7, 19)] == [100] * 12
+    assert ws["F4"].value == "Budget \n2027-2028"
+    assert (ws["G4"].value.year, ws["G4"].value.month, ws["R4"].value.year, ws["R4"].value.month) == (2027, 4, 2028, 3)
+    assert "HRM&A" in ws["E2"].value
+    assert ws["F7"].value is None and wb._external_links == []
+    # Section subtotals cover their whole section, even where the template's don't.
+    assert (ws["F134"].value, ws["S5"].value) == ("=SUM(F135:F157)", "=SUM(S6:S106)")
+    assert AuditLog.query.filter_by(action="BUDGET_EXPORTED", entity_id=submission.id).count() == 1
+
+    # Other branches can't download it.
+    post(web, "/logout")
+    web_login(web, "branch_head_anad")
+    assert web.get(f"/budgets/{submission.id}/export.xlsx").status_code == 403
+
+
+def test_consolidated_export_sums_filtered_budgets_for_one_fiscal_year(web, users, account):
+    web_login(web, "branch_head_hrma")
+    first = _create_draft(web, account, period="quarterly:1")
+    post(web, f"/budgets/{first.id}/line-items", account_id=str(account.id), annual_amount="1200")
+    post(web, "/logout")
+    web_login(web, "branch_head_anad")
+    second = _create_draft(web, account)
+    post(web, f"/budgets/{second.id}/line-items", account_id=str(account.id), annual_amount="2400")
+    post(web, "/logout")
+
+    web_login(web, "director_finance")
+    ws = _open_xlsx(web.get("/budgets/export.xlsx?fiscal_year=2027-2028")).active
+    assert ws["F6"].value == 3600 and ws["G6"].value == 300
+    assert "All branches" in ws["E2"].value
+
+    ws = _open_xlsx(web.get(f"/budgets/export.xlsx?branch_id={users['branch_head_anad'].branch_id}")).active
+    assert ws["F6"].value == 2400
+
+    resp = web.get("/budgets/export.xlsx?state=approved")
+    assert resp.status_code == 302
+    assert b"nothing to export" in web.get(resp.headers["Location"]).data
