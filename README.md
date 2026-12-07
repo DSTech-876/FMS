@@ -25,6 +25,21 @@ still get the JSON service summary).
 | `/budgets` | Budget list. Branch Heads / Director HRM&A see their branch's budgets; the Director, Finance & Accounts sees a **review queue** of submitted budgets from every branch; read-only roles see all |
 | `/budgets/new` | Branch users start a monthly, quarterly or yearly budget for their own branch |
 | `/budgets/<id>` | Add/remove line items (blank months spread the annual amount evenly), submit for review; the Director, Finance & Accounts marks it under review and approves, denies or returns it with a comment |
+| `/budgets/<id>/export.xlsx` | Download one budget as an Excel workbook in the `Cash flow.xlsx` layout |
+| `/budgets/export.xlsx` | Download every budget matching the list filters (branch, fiscal year, status) consolidated into one `Cash flow.xlsx`-layout workbook; the filters must resolve to a single fiscal year |
+
+### Excel export
+Exports reuse `Cash flow.xlsx` as a template, so the downloaded file keeps the
+department's rows, styling and formulas. Each line item's annual amount goes in
+the **Budget** column and its monthly figures in the April–March columns of the
+row with the matching Obj/S1/S2/S3 code; "Total to Date", "Balance on Budget",
+section subtotals and **TOTAL HEAD** are left as live formulas. Month headers
+and the title reflect the budget's fiscal year and branch. Links to the
+external source workbook are removed, and section subtotals are made to span
+their whole section. Lines whose code isn't in the template are listed on an
+extra "Unmapped lines" sheet. Every download is written to the audit log
+(`BUDGET_EXPORTED`). Set `FMS_CASHFLOW_TEMPLATE` to use a different template
+path.
 
 Password reset delivery: when `FMS_SMTP_HOST` is set the link is emailed.
 Without SMTP, administrators receive an in-app notification and issue a link

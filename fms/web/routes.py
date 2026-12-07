@@ -1,3 +1,4 @@
+import os
 import re
 from functools import wraps
 
@@ -77,7 +78,18 @@ def _inject_helpers():
         "can_manage_users": user_has_permission(current_user, Permission.MANAGE_USERS),
         "can_manage_branches": user_has_permission(current_user, Permission.MANAGE_BRANCHES),
         "signup_enabled": current_app.config["ALLOW_SIGNUP"],
+        "static_url": _versioned_static_url,
     }
+
+
+def _versioned_static_url(filename: str) -> str:
+    """Static URL with the file's mtime appended so browsers pick up changes
+    after an update instead of serving a stale cached copy."""
+    try:
+        version = int(os.path.getmtime(os.path.join(current_app.static_folder, filename)))
+    except OSError:
+        return url_for("static", filename=filename)
+    return url_for("static", filename=filename, v=version)
 
 
 @bp.errorhandler(400)

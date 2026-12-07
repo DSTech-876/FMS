@@ -8,11 +8,13 @@ import re
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from flask import abort, flash, redirect, render_template, request, url_for
+from flask import abort, current_app, flash, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 
 from . import bp
+from ..audit import record_audit
 from ..budgets import services
+from ..budgets.export import ExportError, build_cash_flow_workbook
 from ..budgets.services import BudgetError
 from ..extensions import db
 from ..models import Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount
@@ -121,17 +123,14 @@ def _inject_budget_helpers():
     }
 
 
-@bp.get("/budgets")
-@login_required
-def budgets_list():
+def _filtered_submissions():
+    """Budgets visible to the current user, narrowed by the list filters."""
     view_all = user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS)
     if not view_all and not user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS):
         abort(403)
 
     query = BudgetSubmission.query
-    branches = []
     if view_all:
-        branches = Branch.query.order_by(Branch.name).all()
         branch_id = request.args.get("branch_id", type=int)
         if branch_id:
             query = query.filter_by(branch_id=branch_id)
@@ -143,6 +142,25 @@ def budgets_list():
         query = query.filter(BudgetSubmission.state.in_(REVIEW_STATES))
     elif state in BUDGET_STATE_LABELS:
         query = query.filter_by(state=state)
+
+    fiscal_year = request.args.get("fiscal_year", "")
+    if fiscal_year:
+        query = query.filter_by(fiscal_year=fiscal_year)
+    return query, view_all
+
+
+@bp.get("/budgets")
+@login_required
+def budgets_list():
+    query, view_all = _filtered_submissions()
+    branches = Branch.query.order_by(Branch.name).all() if view_all else []
+    visible = BudgetSubmission.query
+    if not view_all:
+        visible = visible.filter_by(branch_id=current_user.branch_id)
+    fiscal_years = sorted(
+        {fy for (fy,) in visible.with_entities(BudgetSubmission.fiscal_year).distinct()},
+        reverse=True,
+    )
 
     submissions = query.order_by(BudgetSubmission.updated_at.desc()).all()
     can_review = user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET)
@@ -158,14 +176,84 @@ def budgets_list():
         submissions=submissions,
         review_queue=review_queue,
         branches=branches,
+        fiscal_years=fiscal_years,
         state_labels=BUDGET_STATE_LABELS,
-        selected_state=state,
+        selected_state=request.args.get("state", ""),
         selected_branch=request.args.get("branch_id", type=int),
+        selected_fiscal_year=request.args.get("fiscal_year", ""),
         can_review=can_review,
         can_create=(
             user_has_permission(current_user, Permission.CREATE_EDIT_OWN_BUDGET)
             and current_user.branch_id is not None
         ),
+    )
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-") or "budget"
+
+
+def _send_cash_flow(submissions, *, fiscal_year, title, filename, audit_entity_id, audit_details):
+    try:
+        workbook = build_cash_flow_workbook(
+            current_app.config["CASHFLOW_TEMPLATE"], submissions,
+            fiscal_year=fiscal_year, title=title,
+        )
+    except ExportError as err:
+        current_app.logger.error("Budget export failed: %s", err)
+        abort(500)
+    record_audit(current_user, "BUDGET_EXPORTED", "BudgetSubmission", audit_entity_id,
+                 after=audit_details)
+    db.session.commit()
+    return send_file(
+        workbook,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
+@bp.get("/budgets/export.xlsx")
+@login_required
+def budgets_export():
+    """Consolidated cash flow of every budget matching the list filters."""
+    query, _ = _filtered_submissions()
+    submissions = query.order_by(BudgetSubmission.id).all()
+    back = redirect(url_for("web.budgets_list", **request.args))
+    if not submissions:
+        flash("No budget submissions match the filters, so there is nothing to export.", "warning")
+        return back
+    fiscal_years = {s.fiscal_year for s in submissions}
+    if len(fiscal_years) > 1:
+        flash("Select a single fiscal year before exporting a consolidated cash flow.", "warning")
+        return back
+    fiscal_year = fiscal_years.pop()
+    branch_names = sorted({s.branch.name for s in submissions})
+    scope = branch_names[0] if len(branch_names) == 1 else "All branches"
+    return _send_cash_flow(
+        submissions,
+        fiscal_year=fiscal_year,
+        title=f"Department of Government Chemist - Annual Cash Flow ({scope}, FY {fiscal_year})",
+        filename=f"Cash flow {fiscal_year} {_slug(scope)}.xlsx",
+        audit_entity_id=None,
+        audit_details={"submission_ids": [s.id for s in submissions], "fiscal_year": fiscal_year},
+    )
+
+
+@bp.get("/budgets/<int:submission_id>/export.xlsx")
+@login_required
+def budgets_export_one(submission_id):
+    submission = _load_visible(submission_id)
+    return _send_cash_flow(
+        [submission],
+        fiscal_year=submission.fiscal_year,
+        title=(
+            f"Department of Government Chemist - Annual Cash Flow "
+            f"({submission.branch.name}, {period_label(submission)}, FY {submission.fiscal_year})"
+        ),
+        filename=f"Cash flow {submission.fiscal_year} {_slug(submission.branch.name)} {submission.id}.xlsx",
+        audit_entity_id=submission.id,
+        audit_details={"fiscal_year": submission.fiscal_year},
     )
 
 
