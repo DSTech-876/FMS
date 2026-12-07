@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}Budget #{{ submission.id }}{% endblock %}
+{% set months = range(1, 13) %}
+{% block content %}
+<p><a href="{{ url_for('web.budgets_list') }}">← Back to budgets</a></p>
+<h1>Budget #{{ submission.id }} · {{ submission.branch.name }}</h1>
+<p class="muted">{{ period_label(submission) }} · FY {{ submission.fiscal_year }}
+  · <span class="badge {{ state_badge(submission.state) }}">{{ state_labels.get(submission.state, submission.state) }}</span></p>
+
+<div class="grid">
+  <section class="card">
+    <h2>Summary</h2>
+    <dl>
+      <dt>Prepared by</dt><dd>{{ submission.submitted_by.username }}</dd>
+      <dt>Created</dt><dd>{{ submission.created_at.strftime("%Y-%m-%d %H:%M") }}</dd>
+      <dt>Last updated</dt><dd>{{ submission.updated_at.strftime("%Y-%m-%d %H:%M") }}</dd>
+      <dt>Line items</dt><dd>{{ submission.line_items|length }}</dd>
+      <dt>Annual total</dt><dd>{{ "{:,.2f}".format(totals.annual) }}</dd>
+    </dl>
+  </section>
+
+  {% if can_edit %}
+  <section class="card">
+    <h2>Submit for review</h2>
+    {% if not submission.line_items %}
+      <p class="muted">Add at least one line item before submitting.</p>
+    {% elif validation_errors %}
+      <div class="alert alert-warning" role="status">
+        <p>Fix these before submitting:</p>
+        <ul>{% for e in validation_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+      </div>
+    {% else %}
+      <p class="muted">Ready to send to the Director, Finance &amp; Accounts.</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('web.budgets_submit', submission_id=submission.id) }}"
+          onsubmit="return confirm('Submit this budget for review? You will not be able to edit it unless it is returned.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="primary" {% if not submission.line_items or validation_errors %}disabled{% endif %}>
+        {% if submission.state == 'returned_for_revision' %}Resubmit{% else %}Submit{% endif %} for review
+      </button>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if can_review %}
+  <section class="card">
+    <h2>Your decision</h2>
+    {% if submission.state == 'submitted' %}
+    <form method="post" action="{{ url_for('web.budgets_start_review', submission_id=submission.id) }}" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="small">Mark as under review</button>
+    </form>
+    {% endif %}
+    <form method="post" action="{{ url_for('web.budgets_decide', submission_id=submission.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="comment">Comment</label>
+      <textarea id="comment" name="comment" rows="3" maxlength="2000"
+                placeholder="Required when denying or returning"></textarea>
+      <div class="actions">
+        <button type="submit" name="decision" value="approve" class="small primary">Approve</button>
+        <button type="submit" name="decision" value="return" class="small">Return for revision</button>
+        <button type="submit" name="decision" value="deny" class="small danger"
+                onclick="return confirm('Deny this budget? This is final.');">Deny</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+</div>
+
+<section class="dash-section">
+  <h2>Line items</h2>
+  <div class="table-wrap">
+  <table class="budget-lines">
+    <thead>
+      <tr>
+        <th>Account</th><th>Description</th><th class="num">Annual</th>
+        {% for m in months %}<th class="num">M{{ m }}</th>{% endfor %}
+        <th class="num">Total</th><th class="num">Balance</th>
+        {% if can_edit %}<th></th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for li in submission.line_items %}
+      <tr>
+        <td>{{ li.account.code }}</td>
+        <td>{{ li.account.description }}</td>
+        <td class="num">{{ "{:,.2f}".format(li.annual_amount|float) }}</td>
+        {% for m in range(12) %}<td class="num">{{ "{:,.2f}".format((li.monthly_amounts[m] if m < li.monthly_amounts|length else 0)|float) }}</td>{% endfor %}
+        <td class="num">{{ "{:,.2f}".format(li.total_to_date|float) }}</td>
+        <td class="num{% if li.balance|float < 0 %} neg{% endif %}">{{ "{:,.2f}".format(li.balance|float) }}</td>
+        {% if can_edit %}
+        <td>
+          <form method="post" action="{{ url_for('web.budgets_remove_line_item', submission_id=submission.id, item_id=li.id) }}" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="small danger">Remove</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+    {% else %}
+      <tr><td colspan="{{ 18 if can_edit else 17 }}" class="muted">No line items yet.</td></tr>
+    {% endfor %}
+    </tbody>
+    {% if submission.line_items %}
+    <tfoot>
+      <tr>
+        <th colspan="2">Total</th>
+        <th class="num">{{ "{:,.2f}".format(totals.annual) }}</th>
+        {% for v in totals.monthly %}<th class="num">{{ "{:,.2f}".format(v) }}</th>{% endfor %}
+        <th class="num">{{ "{:,.2f}".format(totals.to_date) }}</th>
+        <th class="num">{{ "{:,.2f}".format(totals.balance) }}</th>
+        {% if can_edit %}<th></th>{% endif %}
+      </tr>
+    </tfoot>
+    {% endif %}
+  </table>
+  </div>
+</section>
+
+{% if can_edit %}
+<section class="card">
+  <h2>Add a line item</h2>
+  {% if accounts %}
+  <form method="post" action="{{ url_for('web.budgets_add_line_item', submission_id=submission.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-grid">
+      <div class="wide">
+        <label for="account_id">Chart-of-account line</label>
+        <select id="account_id" name="account_id" required>
+          <option value="">Select an account…</option>
+          {% for a in accounts %}<option value="{{ a.id }}">{{ a.code }} — {{ a.description }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="annual_amount">Annual amount</label>
+        <input id="annual_amount" name="annual_amount" inputmode="decimal" required placeholder="0.00">
+      </div>
+    </div>
+    <p class="hint">Monthly breakdown (must add up to the annual amount). Leave all months blank to spread the annual amount evenly.</p>
+    <div class="month-grid">
+      {% for m in months %}
+      <div>
+        <label for="month_{{ m }}">Month {{ m }}</label>
+        <input id="month_{{ m }}" name="month_{{ m }}" inputmode="decimal" placeholder="0.00">
+      </div>
+      {% endfor %}
+    </div>
+    <button type="submit" class="primary">Add line item</button>
+  </form>
+  {% else %}
+  <p class="muted">No chart-of-account lines are loaded. Ask an administrator to run the seed script.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="dash-section">
+  <h2>Decision history</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>When</th><th>By</th><th>From</th><th>To</th><th>Comment</th></tr></thead>
+    <tbody>
+    {% for d in submission.decisions %}
+      <tr>
+        <td>{{ d.decided_at.strftime("%Y-%m-%d %H:%M") }}</td>
+        <td>{{ d.actor.username }}</td>
+        <td>{{ state_labels.get(d.from_state, d.from_state) }}</td>
+        <td><span class="badge {{ state_badge(d.to_state) }}">{{ state_labels.get(d.to_state, d.to_state) }}</span></td>
+        <td>{{ d.comment or "—" }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">Not submitted yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

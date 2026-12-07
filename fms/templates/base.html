@@ -16,6 +16,7 @@
     {% if current_user.is_authenticated %}
     <nav>
       <a href="{{ url_for('web.dashboard') }}">Dashboard</a>
+      {% if can_view_budgets %}<a href="{{ url_for('web.budgets_list') }}">Budgets</a>{% endif %}
       {% if can_manage_branches %}<a href="{{ url_for('web.admin_branches') }}">Branches</a>{% endif %}
       {% if can_manage_users %}<a href="{{ url_for('web.admin_users') }}">Users</a>{% endif %}
       <span class="who">{{ current_user.username }} · {{ role_label(current_user.role) }}</span>

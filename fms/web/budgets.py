@@ -1,0 +1,356 @@
+"""Budget pages: branch users prepare and submit budgets; the Director,
+Finance & Accounts reviews and decides on them.
+
+Every state change goes through `fms.budgets.services` so validation, RBAC,
+audit logging and notifications match the JSON API exactly.
+"""
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from flask import abort, flash, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
+
+from . import bp
+from ..budgets import services
+from ..budgets.services import BudgetError
+from ..extensions import db
+from ..models import Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount
+from ..models.budget import BudgetState, PeriodType
+from ..rbac import Permission, user_has_permission
+from .routes import BUDGET_STATE_LABELS
+
+FISCAL_YEAR_RE = re.compile(r"^(\d{4})-(\d{4})$")
+REVIEW_STATES = (BudgetState.SUBMITTED.value, BudgetState.UNDER_REVIEW.value)
+EDITABLE_STATES = (BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value)
+STATE_BADGES = {
+    BudgetState.DRAFT.value: "muted",
+    BudgetState.SUBMITTED.value: "info",
+    BudgetState.UNDER_REVIEW.value: "info",
+    BudgetState.APPROVED.value: "ok",
+    BudgetState.DENIED.value: "danger",
+    BudgetState.RETURNED_FOR_REVISION.value: "warn",
+}
+PERIOD_TYPE_LABELS = {
+    PeriodType.MONTHLY.value: "Monthly",
+    PeriodType.QUARTERLY.value: "Quarterly",
+    PeriodType.YEARLY.value: "Yearly",
+}
+PERIOD_INDEX_RANGE = {
+    PeriodType.MONTHLY.value: range(1, 13),
+    PeriodType.QUARTERLY.value: range(1, 5),
+    PeriodType.YEARLY.value: range(0, 1),
+}
+
+
+def period_label(submission: BudgetSubmission) -> str:
+    kind, index = submission.period_type, submission.period_index
+    if kind == PeriodType.MONTHLY.value and index:
+        return f"Monthly · Month {index}"
+    if kind == PeriodType.QUARTERLY.value and index:
+        return f"Quarterly · Q{index}"
+    return f"{PERIOD_TYPE_LABELS.get(kind, kind)} · Full year"
+
+
+def current_fiscal_year(today: date | None = None) -> str:
+    """Government fiscal years run April to March."""
+    today = today or date.today()
+    start = today.year if today.month >= 4 else today.year - 1
+    return f"{start}-{start + 1}"
+
+
+def _can_view(submission: BudgetSubmission) -> bool:
+    if user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS):
+        return True
+    return (
+        user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS)
+        and current_user.branch_id == submission.branch_id
+    )
+
+
+def _can_edit(submission: BudgetSubmission) -> bool:
+    return (
+        user_has_permission(current_user, Permission.CREATE_EDIT_OWN_BUDGET)
+        and current_user.branch_id == submission.branch_id
+        and submission.state in EDITABLE_STATES
+    )
+
+
+def _load_visible(submission_id: int) -> BudgetSubmission:
+    submission = db.session.get(BudgetSubmission, submission_id) or abort(404)
+    if not _can_view(submission):
+        abort(403)
+    return submission
+
+
+def _flash_budget_error(err: BudgetError) -> None:
+    flash(err.message, "error")
+    for message in err.errors:
+        flash(message, "error")
+
+
+def _parse_amount(raw: str) -> Decimal | None:
+    raw = (raw or "").replace(",", "").strip()
+    if not raw:
+        return None
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise ValueError(f"'{raw}' is not a valid amount.")
+    if not value.is_finite():
+        raise ValueError(f"'{raw}' is not a valid amount.")
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _spread_evenly(annual: Decimal) -> list[Decimal]:
+    share = (annual / 12).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    months = [share] * 11
+    months.append(annual - share * 11)
+    return months
+
+
+@bp.app_context_processor
+def _inject_budget_helpers():
+    return {
+        "can_view_budgets": (
+            user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS)
+            or user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS)
+        ),
+        "period_label": period_label,
+        "state_badge": lambda state: STATE_BADGES.get(state, "muted"),
+    }
+
+
+@bp.get("/budgets")
+@login_required
+def budgets_list():
+    view_all = user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS)
+    if not view_all and not user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS):
+        abort(403)
+
+    query = BudgetSubmission.query
+    branches = []
+    if view_all:
+        branches = Branch.query.order_by(Branch.name).all()
+        branch_id = request.args.get("branch_id", type=int)
+        if branch_id:
+            query = query.filter_by(branch_id=branch_id)
+    else:
+        query = query.filter_by(branch_id=current_user.branch_id)
+
+    state = request.args.get("state", "")
+    if state == "awaiting_review":
+        query = query.filter(BudgetSubmission.state.in_(REVIEW_STATES))
+    elif state in BUDGET_STATE_LABELS:
+        query = query.filter_by(state=state)
+
+    submissions = query.order_by(BudgetSubmission.updated_at.desc()).all()
+    can_review = user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET)
+    review_queue = []
+    if can_review:
+        review_queue = (
+            BudgetSubmission.query.filter(BudgetSubmission.state.in_(REVIEW_STATES))
+            .order_by(BudgetSubmission.updated_at)
+            .all()
+        )
+    return render_template(
+        "budgets/list.html",
+        submissions=submissions,
+        review_queue=review_queue,
+        branches=branches,
+        state_labels=BUDGET_STATE_LABELS,
+        selected_state=state,
+        selected_branch=request.args.get("branch_id", type=int),
+        can_review=can_review,
+        can_create=(
+            user_has_permission(current_user, Permission.CREATE_EDIT_OWN_BUDGET)
+            and current_user.branch_id is not None
+        ),
+    )
+
+
+@bp.route("/budgets/new", methods=["GET", "POST"])
+@login_required
+def budgets_new():
+    if not user_has_permission(current_user, Permission.CREATE_EDIT_OWN_BUDGET):
+        abort(403)
+    if current_user.branch_id is None:
+        flash(
+            "You are not assigned to a branch yet. Contact an administrator "
+            "before preparing a budget.", "error",
+        )
+        return redirect(url_for("web.budgets_list"))
+
+    form = {
+        "period": request.form.get("period", "yearly:0"),
+        "fiscal_year": request.form.get("fiscal_year", current_fiscal_year()).strip(),
+    }
+    if request.method == "GET":
+        return render_template("budgets/new.html", form=form)
+
+    errors = []
+    period_type, _, index_raw = form["period"].partition(":")
+    period_index = int(index_raw) if index_raw.isdigit() else -1
+    if period_index not in PERIOD_INDEX_RANGE.get(period_type, ()):
+        errors.append("Select a valid budget period.")
+    match = FISCAL_YEAR_RE.match(form["fiscal_year"])
+    if not match or int(match.group(2)) != int(match.group(1)) + 1:
+        errors.append("Fiscal year must look like 2027-2028.")
+    if errors:
+        for message in errors:
+            flash(message, "error")
+        return render_template("budgets/new.html", form=form), 400
+
+    try:
+        submission = services.create_submission(
+            current_user,
+            branch_id=current_user.branch_id,
+            period_type=period_type,
+            fiscal_year=form["fiscal_year"],
+            period_index=period_index,
+        )
+    except BudgetError as err:
+        _flash_budget_error(err)
+        return render_template("budgets/new.html", form=form), err.status_code
+    flash("Draft budget created. Add line items, then submit it for review.", "success")
+    return redirect(url_for("web.budgets_detail", submission_id=submission.id))
+
+
+@bp.get("/budgets/<int:submission_id>")
+@login_required
+def budgets_detail(submission_id):
+    submission = _load_visible(submission_id)
+    can_edit = _can_edit(submission)
+    accounts = []
+    validation_errors = []
+    if can_edit:
+        accounts = (
+            ChartOfAccount.query.filter_by(is_header=False)
+            .order_by(ChartOfAccount.obj, ChartOfAccount.s1, ChartOfAccount.s2, ChartOfAccount.s3)
+            .all()
+        )
+        if submission.line_items:
+            validation_errors = services.validate_submission(submission)
+            # validate_submission recomputes derived totals; don't persist from a GET.
+            db.session.rollback()
+    monthly = [li.monthly_amounts or [] for li in submission.line_items]
+    totals = {
+        "annual": sum(float(li.annual_amount) for li in submission.line_items),
+        "monthly": [
+            sum(float(amounts[m]) for amounts in monthly if m < len(amounts))
+            for m in range(12)
+        ],
+        "to_date": sum(float(li.total_to_date) for li in submission.line_items),
+        "balance": sum(float(li.balance) for li in submission.line_items),
+    }
+    return render_template(
+        "budgets/detail.html",
+        submission=submission,
+        accounts=accounts,
+        can_edit=can_edit,
+        can_review=(
+            user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET)
+            and submission.state in REVIEW_STATES
+        ),
+        validation_errors=validation_errors,
+        totals=totals,
+        state_labels=BUDGET_STATE_LABELS,
+    )
+
+
+@bp.post("/budgets/<int:submission_id>/line-items")
+@login_required
+def budgets_add_line_item(submission_id):
+    submission = _load_visible(submission_id)
+    back = redirect(url_for("web.budgets_detail", submission_id=submission.id))
+
+    account_id = request.form.get("account_id", "")
+    account = db.session.get(ChartOfAccount, int(account_id)) if account_id.isdigit() else None
+    if account is None or account.is_header:
+        flash("Select a valid chart-of-account line.", "error")
+        return back
+    try:
+        annual = _parse_amount(request.form.get("annual_amount", ""))
+        monthly = [_parse_amount(request.form.get(f"month_{m}", "")) for m in range(1, 13)]
+    except ValueError as err:
+        flash(str(err), "error")
+        return back
+    if annual is None:
+        flash("Enter the annual amount.", "error")
+        return back
+    if all(m is None for m in monthly):
+        monthly = _spread_evenly(annual)
+    else:
+        monthly = [m if m is not None else Decimal("0") for m in monthly]
+
+    try:
+        services.add_line_item(
+            current_user, submission,
+            account_id=account.id,
+            annual_amount=annual,
+            monthly_amounts=[float(m) for m in monthly],
+        )
+    except BudgetError as err:
+        _flash_budget_error(err)
+        return back
+    flash(f"Added {account.code} {account.description}.", "success")
+    return back
+
+
+@bp.post("/budgets/<int:submission_id>/line-items/<int:item_id>/delete")
+@login_required
+def budgets_remove_line_item(submission_id, item_id):
+    submission = _load_visible(submission_id)
+    item = db.session.get(BudgetLineItem, item_id) or abort(404)
+    try:
+        services.remove_line_item(current_user, submission, item)
+    except BudgetError as err:
+        _flash_budget_error(err)
+    else:
+        flash("Line item removed.", "success")
+    return redirect(url_for("web.budgets_detail", submission_id=submission.id))
+
+
+@bp.post("/budgets/<int:submission_id>/submit")
+@login_required
+def budgets_submit(submission_id):
+    submission = _load_visible(submission_id)
+    try:
+        services.submit(current_user, submission)
+    except BudgetError as err:
+        db.session.rollback()
+        _flash_budget_error(err)
+    else:
+        flash(
+            "Budget submitted to the Director, Finance & Accounts for review.", "success"
+        )
+    return redirect(url_for("web.budgets_detail", submission_id=submission.id))
+
+
+@bp.post("/budgets/<int:submission_id>/start-review")
+@login_required
+def budgets_start_review(submission_id):
+    submission = _load_visible(submission_id)
+    try:
+        services.start_review(current_user, submission)
+    except BudgetError as err:
+        _flash_budget_error(err)
+    else:
+        flash("Marked as under review.", "success")
+    return redirect(url_for("web.budgets_detail", submission_id=submission.id))
+
+
+@bp.post("/budgets/<int:submission_id>/decide")
+@login_required
+def budgets_decide(submission_id):
+    submission = _load_visible(submission_id)
+    decision = request.form.get("decision", "")
+    comment = request.form.get("comment", "").strip() or None
+    try:
+        services.decide(current_user, submission, decision=decision, comment=comment)
+    except BudgetError as err:
+        _flash_budget_error(err)
+        return redirect(url_for("web.budgets_detail", submission_id=submission.id))
+    labels = {"approve": "approved", "deny": "denied", "return": "returned for revision"}
+    flash(f"Budget #{submission.id} {labels[decision]}; the submitter has been notified.", "success")
+    return redirect(url_for("web.budgets_list"))

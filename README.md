@@ -22,6 +22,9 @@ still get the JSON service summary).
 | `/reset-password/<token>` | Choose a new password. Links are signed, expire after 1 hour and work once |
 | `/dashboard` | Landing page after sign-in |
 | `/admin/users` | Admins approve (assign role + branch) or reject sign-ups, and issue reset links |
+| `/budgets` | Budget list. Branch Heads / Director HRM&A see their branch's budgets; the Director, Finance & Accounts sees a **review queue** of submitted budgets from every branch; read-only roles see all |
+| `/budgets/new` | Branch users start a monthly, quarterly or yearly budget for their own branch |
+| `/budgets/<id>` | Add/remove line items (blank months spread the annual amount evenly), submit for review; the Director, Finance & Accounts marks it under review and approves, denies or returns it with a comment |
 
 Password reset delivery: when `FMS_SMTP_HOST` is set the link is emailed.
 Without SMTP, administrators receive an in-app notification and issue a link

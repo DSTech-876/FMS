@@ -101,6 +101,27 @@ def add_line_item(user, submission: BudgetSubmission, account_id: int, annual_am
     return item
 
 
+def remove_line_item(user, submission: BudgetSubmission, item: BudgetLineItem) -> None:
+    if not user_has_permission(user, Permission.CREATE_EDIT_OWN_BUDGET):
+        raise BudgetError("Not permitted to edit budgets.", status_code=403)
+    if not _is_branch_authority(user, submission.branch_id):
+        raise BudgetError("Cannot edit a budget for another branch.", status_code=403)
+    if item.submission_id != submission.id:
+        raise BudgetError("Line item not found.", status_code=404)
+    if submission.state not in (BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value):
+        raise BudgetError("Submission is not editable in its current state.", status_code=409)
+
+    record_audit(
+        user, "BUDGET_LINE_ITEM_REMOVED", "BudgetSubmission", submission.id,
+        before={
+            "line_item_id": item.id, "account_id": item.account_id,
+            "annual_amount": float(item.annual_amount),
+        },
+    )
+    submission.line_items.remove(item)
+    db.session.commit()
+
+
 def validate_submission(submission: BudgetSubmission) -> list[str]:
     """Return a list of human-readable validation errors; empty means valid."""
     errors: list[str] = []
