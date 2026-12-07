@@ -53,7 +53,21 @@ if [ ! -x .venv/bin/python ]; then
   as_user python3 -m venv .venv
 fi
 echo "==> Installing Python dependencies"
-as_user .venv/bin/pip install --quiet --disable-pip-version-check -r requirements.txt
+pip_opts=(--disable-pip-version-check --retries 10 --timeout 60)
+# Distro-bundled pip in a fresh venv can be old; upgrading is best-effort.
+as_user .venv/bin/pip install --quiet "${pip_opts[@]}" --upgrade pip || true
+if ! as_user .venv/bin/pip install --quiet "${pip_opts[@]}" -r requirements.txt; then
+  echo "!! pip install failed; retrying verbosely to show why (last lines):" >&2
+  if ! as_user .venv/bin/pip install "${pip_opts[@]}" -v -r requirements.txt >/tmp/fms-pip.log 2>&1; then
+    tail -n 40 /tmp/fms-pip.log >&2
+    echo "!! Full log: /tmp/fms-pip.log" >&2
+    echo "!! 'from versions: none' means pip got no usable answer from the package index. Check:" >&2
+    echo "!!  - network/DNS/TLS: curl -I https://pypi.org/simple/packaging/" >&2
+    echo "!!  - proxy (sudo drops it): sudo FMS_USER=${FMS_USER} https_proxy=\$https_proxy http_proxy=\$http_proxy $0" >&2
+    echo "!!  - custom index/mirror: sudo -u ${FMS_USER} ${FMS_DIR}/.venv/bin/pip config debug" >&2
+    exit 1
+  fi
+fi
 
 if [ ! -f .env ]; then
   echo "==> Creating .env"

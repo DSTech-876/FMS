@@ -68,7 +68,7 @@ main() {
   fi
 
   echo "==> Installing/updating Python dependencies"
-  pip install --quiet --disable-pip-version-check -r requirements.txt
+  pip install --quiet --disable-pip-version-check --retries 10 --timeout 60 -r requirements.txt
 
   echo "==> Applying database migrations"
   export FLASK_APP=wsgi.py
