@@ -40,6 +40,7 @@
     <h2>Awaiting your decision</h2>
     <p class="stat">{{ needs_review }}</p>
     <p class="muted">budget submission(s) need review</p>
+    <p><a href="{{ url_for('web.budgets_list') }}">Open review queue →</a></p>
   </section>
   {% endif %}
 </div>
@@ -52,6 +53,7 @@
     <li><strong>{{ budget_counts.get(state, 0) }}</strong>{{ label }}</li>
     {% endfor %}
   </ul>
+  <p><a href="{{ url_for('web.budgets_list') }}">View all budget submissions →</a></p>
 </div>
 {% endif %}
 
@@ -63,9 +65,10 @@
     <li><strong>{{ own_branch_counts.get(state, 0) }}</strong>{{ label }}</li>
     {% endfor %}
   </ul>
-  {% if can_submit_budget %}
-  <p class="muted">Use the budgets API to create, update and submit your branch's budget.</p>
-  {% endif %}
+  <p>
+    {% if can_submit_budget %}<a href="{{ url_for('web.budgets_new') }}">Prepare a new budget →</a> · {% endif %}
+    <a href="{{ url_for('web.budgets_list') }}">View your branch's budgets →</a>
+  </p>
 </div>
 {% elif can_submit_budget %}
 <div class="dash-section">

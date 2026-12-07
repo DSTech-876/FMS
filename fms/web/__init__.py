@@ -1,6 +1,6 @@
-"""Server-rendered web pages: sign in, sign up, password reset, account approval."""
+"""Server-rendered web pages: accounts, administration, and budget submission/review."""
 from flask import Blueprint
 
 bp = Blueprint("web", __name__)
 
-from . import routes  # noqa: E402,F401
+from . import routes, budgets  # noqa: E402,F401

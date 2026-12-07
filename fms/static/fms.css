@@ -77,3 +77,21 @@ details form { padding-top: .4rem; }
 .state-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
 .state-list li { background: #f8fafc; border: 1px solid var(--border); border-radius: 6px; padding: .4rem .7rem; font-size: .88rem; }
 .state-list li strong { display: block; font-size: 1.1rem; }
+.badge.danger { background: #fed7d7; color: var(--danger); }
+a.button { display: inline-block; text-decoration: none; border-radius: 6px; padding: .5rem 1rem; border: 1px solid var(--border); background: #fff; }
+a.button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+a.button.primary:hover { background: var(--primary-dark); }
+.page-head { margin-top: 0; align-items: flex-start; gap: 1rem; }
+.filters { margin-bottom: .6rem; flex-wrap: wrap; }
+th.num, td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.neg { color: var(--danger); font-weight: 600; }
+.budget-lines th, .budget-lines td { padding: .45rem .55rem; font-size: .88rem; }
+.budget-lines tfoot th { border-top: 2px solid var(--border); color: var(--text); }
+.form-grid > .wide { grid-column: span 2; }
+.month-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 0 .75rem; }
+.month-grid label { font-size: .85rem; }
+textarea { width: 100%; padding: .55rem .7rem; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.card ul { margin: 0; padding-left: 1.2rem; }
+.grid > section.card + section.card { margin-top: 0; }

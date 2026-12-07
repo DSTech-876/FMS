@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Budgets{% endblock %}
+{% macro budget_rows(items, empty) %}
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr><th>#</th><th>Branch</th><th>Period</th><th>Fiscal year</th><th>Status</th><th>Prepared by</th><th class="num">Annual total</th><th>Last updated</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for s in items %}
+    <tr>
+      <td>{{ s.id }}</td>
+      <td>{{ s.branch.name }}</td>
+      <td>{{ period_label(s) }}</td>
+      <td>{{ s.fiscal_year }}</td>
+      <td><span class="badge {{ state_badge(s.state) }}">{{ state_labels.get(s.state, s.state) }}</span></td>
+      <td>{{ s.submitted_by.username }}</td>
+      <td class="num">{{ "{:,.2f}".format(s.line_items|sum(attribute='annual_amount')|float) }}</td>
+      <td>{{ s.updated_at.strftime("%Y-%m-%d %H:%M") }}</td>
+      <td><a href="{{ url_for('web.budgets_detail', submission_id=s.id) }}">Open →</a></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="9" class="muted">{{ empty }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+{% block content %}
+<div class="row-between page-head">
+  <div>
+    <h1>Budgets</h1>
+    <p class="muted">
+      {% if can_review %}Review budgets submitted by each branch and approve, deny or return them for revision.
+      {% elif can_create %}Prepare your branch's monthly, quarterly or yearly budget and submit it to the Director, Finance &amp; Accounts.
+      {% else %}Budget submissions you are allowed to view.{% endif %}
+    </p>
+  </div>
+  {% if can_create %}<a class="button primary" href="{{ url_for('web.budgets_new') }}">+ New budget</a>{% endif %}
+</div>
+
+{% if can_review %}
+<section class="dash-section">
+  <h2>Review queue ({{ review_queue|length }})</h2>
+  <p class="muted">Submitted or under review, oldest first.</p>
+  {{ budget_rows(review_queue, "Nothing is waiting for your review.") }}
+</section>
+{% endif %}
+
+<section class="dash-section">
+  <h2>{% if branches %}All submissions{% else %}Your branch's submissions{% endif %}</h2>
+  <form method="get" class="inline filters">
+    {% if branches %}
+    <select name="branch_id" aria-label="Branch">
+      <option value="">All branches</option>
+      {% for b in branches %}<option value="{{ b.id }}" {% if selected_branch == b.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+    </select>
+    {% endif %}
+    <select name="state" aria-label="Status">
+      <option value="">Any status</option>
+      <option value="awaiting_review" {% if selected_state == 'awaiting_review' %}selected{% endif %}>Awaiting review</option>
+      {% for value, label in state_labels.items() %}<option value="{{ value }}" {% if selected_state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="small">Filter</button>
+  </form>
+  {{ budget_rows(submissions, "No budget submissions match.") }}
+</section>
+{% endblock %}
