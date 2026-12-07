@@ -2,7 +2,7 @@
 {% block title %}Users{% endblock %}
 {% block content %}
 <h1>Users</h1>
-<p class="muted">Approve account requests, assign roles and branches, and issue password reset links.</p>
+<p class="muted">Approve account requests, edit users' details, roles and branches, disable or delete accounts, and issue password reset links. Every change is recorded in the audit log.</p>
 {% if reset_link %}
 <div class="alert alert-info">
   <div>
@@ -22,15 +22,74 @@
     <tr>
       <td>{{ u.username }}</td>
       <td>{{ u.email }}</td>
-      <td>{% if u.active %}<span class="badge ok">Active</span>{% else %}<span class="badge warn">Pending / inactive</span>{% endif %}</td>
-      {% if u.active %}
+      <td>
+        {% if u.active %}<span class="badge ok">Active</span>
+        {% elif u.is_pending %}<span class="badge warn">Pending approval</span>
+        {% else %}<span class="badge danger">Disabled</span>{% endif %}
+      </td>
+      {% if not u.is_pending %}
       <td>{{ role_label(u.role) }}</td>
       <td>{{ u.branch.name if u.branch else "—" }}</td>
       <td>
+        <details>
+          <summary class="small">Edit</summary>
+          <form method="post" action="{{ url_for('web.admin_edit_user', user_id=u.id) }}" class="form-grid">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div>
+              <label for="username-{{ u.id }}">Username</label>
+              <input id="username-{{ u.id }}" name="username" maxlength="80" required value="{{ u.username }}"
+                     pattern="[A-Za-z0-9._-]{3,80}" title="Letters, numbers, dot, dash or underscore.">
+            </div>
+            <div>
+              <label for="email-{{ u.id }}">Email</label>
+              <input id="email-{{ u.id }}" name="email" type="email" maxlength="255" required value="{{ u.email }}">
+            </div>
+            <div>
+              <label for="role-{{ u.id }}">Role</label>
+              <select id="role-{{ u.id }}" name="role" required {% if u.id == current_user.id %}disabled{% endif %}>
+                {% for value, label in roles.items() %}<option value="{{ value }}" {% if u.role == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+              </select>
+              {% if u.id == current_user.id %}
+              <input type="hidden" name="role" value="{{ u.role }}">
+              <span class="hint">You cannot change your own role.</span>
+              {% endif %}
+            </div>
+            <div>
+              <label for="branch-{{ u.id }}">Branch</label>
+              <select id="branch-{{ u.id }}" name="branch_id">
+                <option value="">No branch</option>
+                {% for b in branches %}<option value="{{ b.id }}" {% if u.branch_id == b.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+              </select>
+              <span class="hint">Moving a branch head to another branch removes their head assignment.</span>
+            </div>
+            <button type="submit" class="small primary">Save changes</button>
+          </form>
+        </details>
+        {% if u.active %}
         <form method="post" action="{{ url_for('web.admin_reset_link', user_id=u.id) }}" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="small">Issue reset link</button>
         </form>
+        {% if u.id != current_user.id %}
+        <form method="post" action="{{ url_for('web.admin_disable_user', user_id=u.id) }}" class="inline"
+              onsubmit="return confirm('Disable {{ u.username }}? They will be signed out and unable to sign in.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="small">Disable</button>
+        </form>
+        {% endif %}
+        {% else %}
+        <form method="post" action="{{ url_for('web.admin_enable_user', user_id=u.id) }}" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="small primary">Enable</button>
+        </form>
+        {% endif %}
+        {% if u.id != current_user.id %}
+        <form method="post" action="{{ url_for('web.admin_delete_user', user_id=u.id) }}" class="inline"
+              onsubmit="return confirm('Permanently delete {{ u.username }}? This cannot be undone.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="small danger">Delete</button>
+        </form>
+        {% endif %}
       </td>
       {% else %}
       <td colspan="3">
@@ -58,5 +117,5 @@
   </tbody>
 </table>
 </div>
-<p class="muted">Branch Head and Director, HRM&amp;A roles require a branch.</p>
+<p class="muted">Branch Head and Director, HRM&amp;A roles require a branch. Accounts with budgets, decisions or other recorded activity cannot be deleted; disable them instead.</p>
 {% endblock %}

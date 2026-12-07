@@ -16,6 +16,9 @@ class User(db.Model, UserMixin):
     role = db.Column(db.String(40), nullable=False)
     branch_id = db.Column(db.Integer, db.ForeignKey("branches.id"), nullable=True)
     active = db.Column(db.Boolean, nullable=False, default=True)
+    # Set when an administrator disables an approved account; distinguishes
+    # disabled accounts from sign-ups still awaiting approval.
+    disabled_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -33,6 +36,10 @@ class User(db.Model, UserMixin):
     @property
     def is_active(self) -> bool:  # overrides UserMixin default
         return self.active
+
+    @property
+    def is_pending(self) -> bool:
+        return not self.active and self.disabled_at is None
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<User {self.username} role={self.role}>"

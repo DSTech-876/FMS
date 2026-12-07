@@ -17,7 +17,10 @@ def create_app(config_object: type = Config) -> Flask:
 
     @login_manager.user_loader
     def load_user(user_id):
-        return db.session.get(User, int(user_id))
+        # Returning None for inactive users ends existing sessions as soon as
+        # an administrator disables (or deletes) the account.
+        user = db.session.get(User, int(user_id))
+        return user if user is not None and user.active else None
 
     @login_manager.unauthorized_handler
     def unauthorized():

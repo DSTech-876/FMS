@@ -1,6 +1,7 @@
 import re
 
 import pytest
+from flask import g
 
 from fms.models import AuditLog, Branch, Notification, User
 from fms.web.security import make_reset_token
@@ -141,6 +142,125 @@ def test_non_admin_cannot_manage_users(web, db, users):
     assert web.get("/admin/users").status_code == 403
     assert post(web, f"/admin/users/{pending.id}/activate", role="admin").status_code == 403
     assert db.session.get(User, pending.id).active is False
+
+
+def test_admin_edits_user_and_audits_changed_fields(web, db, users, branches):
+    target = users["branch_head_hrma"]
+    branches["hrma"].head_user_id = target.id
+    db.session.commit()
+    web_login(web, "admin")
+    resp = post(web, f"/admin/users/{target.id}/edit", username="bh_renamed",
+                email="BH@Example.gov", role="branch_head",
+                branch_id=str(branches["anad"].id))
+    assert resp.status_code == 302
+    user = db.session.get(User, target.id)
+    assert (user.username, user.email, user.branch_id) == (
+        "bh_renamed", "bh@example.gov", branches["anad"].id)
+    entry = AuditLog.query.filter_by(action="USER_UPDATED", entity_id=target.id).one()
+    assert entry.actor_id == users["admin"].id
+    assert entry.before == {"branch_id": branches["hrma"].id, "email": "branch_head_hrma@example.gov",
+                            "username": "branch_head_hrma"}
+    assert entry.after["username"] == "bh_renamed"
+    # Moving to another branch releases the old head assignment, audited.
+    assert db.session.get(Branch, branches["hrma"].id).head_user_id is None
+    assert AuditLog.query.filter_by(action="BRANCH_UPDATED", entity_id=branches["hrma"].id).count() == 1
+
+
+def test_admin_edit_user_validation(web, db, users, branches):
+    target = users["viewer"]
+    web_login(web, "admin")
+    post(web, f"/admin/users/{target.id}/edit", username="viewer",
+         email="admin@example.gov", role="viewer", branch_id="")  # duplicate email
+    post(web, f"/admin/users/{target.id}/edit", username="viewer",
+         email="viewer@example.gov", role="branch_head", branch_id="")  # branch required
+    post(web, f"/admin/users/{users['admin'].id}/edit", username="admin",
+         email="admin@example.gov", role="viewer", branch_id="")  # own role
+    assert db.session.get(User, target.id).email == "viewer@example.gov"
+    assert db.session.get(User, target.id).role == "viewer"
+    assert db.session.get(User, users["admin"].id).role == "admin"
+    assert AuditLog.query.filter_by(action="USER_UPDATED").count() == 0
+
+
+def test_admin_disables_and_reenables_user(web, db, users, branches):
+    target = users["branch_head_anad"]
+    branches["anad"].head_user_id = target.id
+    db.session.commit()
+
+    # The fixture's app context is shared by every request, so Flask-Login's
+    # per-request user cache in `g` must be cleared when switching clients.
+    def switch():
+        g.pop("_login_user", None)
+
+    other = web.application.test_client()
+    with other.session_transaction() as sess:
+        sess["_csrf_token"] = CSRF
+    web_login(other, "branch_head_anad")
+    assert other.get("/dashboard").status_code == 200
+
+    switch()
+    web_login(web, "admin")
+    post(web, f"/admin/users/{target.id}/disable")
+    user = db.session.get(User, target.id)
+    assert not user.active and user.disabled_at is not None and not user.is_pending
+    assert db.session.get(Branch, branches["anad"].id).head_user_id is None
+    assert AuditLog.query.filter_by(action="USER_DISABLED", entity_id=target.id,
+                                    actor_id=users["admin"].id).count() == 1
+    # Existing session ends and sign-in is refused.
+    switch()
+    assert other.get("/dashboard").status_code == 302
+    assert web_login(other, "branch_head_anad").status_code == 401
+    switch()
+    # Disabled accounts are not "pending", so they cannot be rejected.
+    post(web, f"/admin/users/{target.id}/reject")
+    assert db.session.get(User, target.id) is not None
+
+    post(web, f"/admin/users/{target.id}/enable")
+    user = db.session.get(User, target.id)
+    assert user.active and user.disabled_at is None
+    assert AuditLog.query.filter_by(action="USER_ENABLED", entity_id=target.id).count() == 1
+
+
+def test_admin_cannot_disable_or_delete_self(web, db, users):
+    admin = users["admin"]
+    web_login(web, "admin")
+    post(web, f"/admin/users/{admin.id}/disable")
+    post(web, f"/admin/users/{admin.id}/delete")
+    assert db.session.get(User, admin.id).active
+    assert AuditLog.query.filter(AuditLog.action.in_(["USER_DISABLED", "USER_DELETED"])).count() == 0
+
+
+def test_admin_deletes_user_without_activity(web, db, users):
+    target = users["viewer"]
+    db.session.add(Notification(recipient_id=target.id, type="admin_change", message="hi"))
+    db.session.commit()
+    web_login(web, "admin")
+    post(web, f"/admin/users/{target.id}/delete")
+    assert db.session.get(User, target.id) is None
+    assert Notification.query.filter_by(recipient_id=target.id).count() == 0
+    entry = AuditLog.query.filter_by(action="USER_DELETED", entity_id=target.id).one()
+    assert entry.actor_id == users["admin"].id and entry.before["username"] == "viewer"
+
+
+def test_user_with_activity_cannot_be_deleted(web, db, users):
+    target = users["viewer"]
+    db.session.add(AuditLog(actor_id=target.id, action="PASSWORD_RESET",
+                            entity_type="User", entity_id=target.id))
+    db.session.commit()
+    web_login(web, "admin")
+    post(web, f"/admin/users/{target.id}/delete")
+    assert db.session.get(User, target.id) is not None
+    assert AuditLog.query.filter_by(action="USER_DELETED").count() == 0
+
+
+def test_non_admin_cannot_edit_disable_or_delete_users(web, db, users):
+    target = users["viewer"]
+    web_login(web, "director_finance")
+    assert post(web, f"/admin/users/{target.id}/edit", username="x1x", email="x@example.gov",
+                role="admin", branch_id="").status_code == 403
+    assert post(web, f"/admin/users/{target.id}/disable").status_code == 403
+    assert post(web, f"/admin/users/{target.id}/delete").status_code == 403
+    user = db.session.get(User, target.id)
+    assert user is not None and user.active and user.role == "viewer"
 
 
 def test_forgot_password_without_smtp_notifies_admins_without_enumeration(web, users):
