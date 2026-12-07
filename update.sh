@@ -5,48 +5,85 @@
 # Usage:
 #   ./update.sh                  # pull "origin main" and reload
 #   FMS_BRANCH=develop ./update.sh
+#   FMS_FORCE=1 ./update.sh      # re-run deps/migrations/reload even if unchanged
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")"
+# Everything runs inside main() so bash parses the whole script before
+# executing it; otherwise a `git merge` that rewrites this file mid-run could
+# make bash execute garbage.
+main() {
+  cd "$(dirname "${BASH_SOURCE[0]}")"
 
-FMS_REMOTE="${FMS_REMOTE:-origin}"
-FMS_BRANCH="${FMS_BRANCH:-main}"
-FMS_PID_FILE="${FMS_PID_FILE:-fms.pid}"
+  FMS_ENV_FILE="${FMS_ENV_FILE:-.env}"
+  if [ -f "${FMS_ENV_FILE}" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "${FMS_ENV_FILE}"
+    set +a
+  fi
 
-echo "==> Fetching latest changes from ${FMS_REMOTE}/${FMS_BRANCH}"
-git fetch "${FMS_REMOTE}" "${FMS_BRANCH}"
+  local remote="${FMS_REMOTE:-origin}"
+  local branch="${FMS_BRANCH:-main}"
+  local pid_file="${FMS_PID_FILE:-fms.pid}"
+  local rev_file=".deployed_rev"
 
-before_rev="$(git rev-parse HEAD)"
-git merge --ff-only "${FMS_REMOTE}/${FMS_BRANCH}"
-after_rev="$(git rev-parse HEAD)"
+  # Prevent overlapping runs (boot-time pull vs. the periodic timer).
+  exec 9>".update.lock"
+  if ! flock -n 9; then
+    echo "==> Another update is already running; skipping"
+    return 0
+  fi
 
-if [ "${before_rev}" = "${after_rev}" ]; then
-  echo "==> Already up to date (${after_rev})"
-  exit 0
-fi
+  echo "==> Fetching latest changes from ${remote}/${branch}"
+  git fetch --quiet "${remote}" "${branch}"
 
-echo "==> Updated ${before_rev} -> ${after_rev}"
+  local before_rev after_rev deployed_rev
+  before_rev="$(git rev-parse HEAD)"
+  if ! git merge --ff-only --quiet "${remote}/${branch}"; then
+    echo "!! Cannot fast-forward to ${remote}/${branch}. The server checkout has" >&2
+    echo "!! local commits or modified files; inspect with 'git status'." >&2
+    return 1
+  fi
+  after_rev="$(git rev-parse HEAD)"
 
-if [ -d ".venv" ]; then
-  # venv's activate script references unset variables, which trips `set -u`.
-  set +u
-  # shellcheck disable=SC1091
-  source .venv/bin/activate
-  set -u
-fi
+  if [ "${before_rev}" != "${after_rev}" ]; then
+    echo "==> Updated ${before_rev} -> ${after_rev}; changed files:"
+    git --no-pager diff --name-status "${before_rev}" "${after_rev}" | sed 's/^/    /'
+  fi
 
-echo "==> Installing/updating Python dependencies"
-pip install -r requirements.txt
+  # Compare against the last *successfully deployed* revision, so a run that
+  # failed after pulling (e.g. pip/migration error) is retried next time.
+  deployed_rev="$(cat "${rev_file}" 2>/dev/null || true)"
+  if [ "${deployed_rev}" = "${after_rev}" ] && [ -z "${FMS_FORCE:-}" ]; then
+    echo "==> Already up to date (${after_rev})"
+    return 0
+  fi
 
-echo "==> Applying database migrations"
-export FLASK_APP=wsgi.py
-flask db upgrade
+  if [ -d ".venv" ]; then
+    # venv's activate script references unset variables, which trips `set -u`.
+    set +u
+    # shellcheck disable=SC1091
+    source .venv/bin/activate
+    set -u
+  fi
 
-if [ -f "${FMS_PID_FILE}" ] && kill -0 "$(cat "${FMS_PID_FILE}")" 2>/dev/null; then
-  echo "==> Reloading running server (pid $(cat "${FMS_PID_FILE}"))"
-  kill -HUP "$(cat "${FMS_PID_FILE}")"
-else
-  echo "==> No running server detected; start it with ./run.sh"
-fi
+  echo "==> Installing/updating Python dependencies"
+  pip install --quiet --disable-pip-version-check -r requirements.txt
 
-echo "==> Update complete"
+  echo "==> Applying database migrations"
+  export FLASK_APP=wsgi.py
+  flask db upgrade
+
+  echo "${after_rev}" > "${rev_file}"
+
+  if [ -f "${pid_file}" ] && kill -0 "$(cat "${pid_file}")" 2>/dev/null; then
+    echo "==> Reloading running server (pid $(cat "${pid_file}"))"
+    kill -HUP "$(cat "${pid_file}")"
+  else
+    echo "==> No running server detected; skipping reload"
+  fi
+
+  echo "==> Update complete (${after_rev})"
+}
+
+main "$@"

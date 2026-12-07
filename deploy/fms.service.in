@@ -1,0 +1,24 @@
+[Unit]
+Description=Government Chemist FMS (gunicorn)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=@FMS_USER@
+Group=@FMS_GROUP@
+WorkingDirectory=@FMS_DIR@
+RuntimeDirectory=fms
+Environment=FMS_PID_FILE=/run/fms/fms.pid
+# Pull the latest code from GitHub before starting. The leading "-" means a
+# failed pull (e.g. no network at boot) still starts the current version.
+ExecStartPre=-@FMS_DIR@/update.sh
+ExecStart=@FMS_DIR@/run.sh
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

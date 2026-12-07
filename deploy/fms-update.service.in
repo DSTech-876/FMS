@@ -1,0 +1,12 @@
+[Unit]
+Description=Pull Government Chemist FMS updates from GitHub and reload
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@FMS_USER@
+Group=@FMS_GROUP@
+WorkingDirectory=@FMS_DIR@
+Environment=FMS_PID_FILE=/run/fms/fms.pid
+ExecStart=@FMS_DIR@/update.sh

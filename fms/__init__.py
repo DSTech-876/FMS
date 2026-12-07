@@ -30,6 +30,17 @@ def create_app(config_object: type = Config) -> Flask:
     app.register_blueprint(notifications_bp)
     app.register_blueprint(audit_bp)
 
+    @app.get("/")
+    def index():
+        return {
+            "service": "Government Chemist FMS",
+            "status": "ok",
+            "health": "/healthz",
+            "endpoints": sorted(
+                {r.rule for r in app.url_map.iter_rules() if r.rule.startswith("/api/")}
+            ),
+        }
+
     @app.get("/healthz")
     def healthz():
         return {"status": "ok"}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically pull Government Chemist FMS updates from GitHub
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=@FMS_UPDATE_INTERVAL@
+RandomizedDelaySec=30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
