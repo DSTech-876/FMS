@@ -6,8 +6,40 @@ in-app notifications. See `docs/REQUIREMENTS.md` for the full specification
 (assumptions, permission matrix, state machine, acceptance criteria, and
 phased milestones).
 
-This slice is a JSON API (Flask) with no rendered UI; Phase 2 adds the
-responsive dashboard described in the system purpose.
+This slice is a JSON API (Flask) plus server-rendered account pages (sign in,
+sign up, password reset, user approval); Phase 2 adds the full responsive
+dashboard described in the system purpose.
+
+## Web pages
+Browsing to `/` redirects to the sign-in page (API clients such as `curl`
+still get the JSON service summary).
+
+| Page | Purpose |
+|---|---|
+| `/login` | Sign in with username or email |
+| `/signup` | Request an account. New accounts are **inactive** (role `viewer`) until an administrator approves them; admins get an in-app notification |
+| `/forgot-password` | Request a password reset (same response whether or not the account exists) |
+| `/reset-password/<token>` | Choose a new password. Links are signed, expire after 1 hour and work once |
+| `/dashboard` | Landing page after sign-in |
+| `/admin/users` | Admins approve (assign role + branch) or reject sign-ups, and issue reset links |
+
+Password reset delivery: when `FMS_SMTP_HOST` is set the link is emailed.
+Without SMTP, administrators receive an in-app notification and issue a link
+from **Users → Issue reset link**, then share it with the user directly.
+
+Web settings (all optional, set in `.env`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FMS_ALLOW_SIGNUP` | `1` | Set `0` to disable self-service sign-up |
+| `FMS_PASSWORD_MIN_LENGTH` | `10` | Minimum password length |
+| `FMS_PASSWORD_RESET_MAX_AGE` | `3600` | Reset link lifetime (seconds) |
+| `FMS_BASE_URL` | request host | Public URL used in emailed links, e.g. `http://10.1.20.156:8088` |
+| `FMS_SMTP_HOST`, `FMS_SMTP_PORT` (`587`), `FMS_SMTP_USER`, `FMS_SMTP_PASSWORD`, `FMS_SMTP_STARTTLS` (`1`), `FMS_MAIL_FROM` | — | Outgoing email |
+| `FMS_SECURE_COOKIES` | `0` | Set `1` once served over HTTPS |
+
+All web forms are CSRF-protected; sign-up, approval, rejection and password
+resets are written to the audit log.
 
 ## Stack
 - Python 3.12, Flask, Flask-SQLAlchemy, Flask-Migrate (Alembic), Flask-Login
@@ -107,7 +139,8 @@ the fast-forward and are reported in `journalctl -u fms-update`.
 ```bash
 pytest -q
 ```
-40 tests cover: authentication, the permission matrix (allowed/forbidden per
+61 tests cover: authentication, the web sign-in/sign-up/password-reset
+pages, the permission matrix (allowed/forbidden per
 role), the full budget state machine, validation/reconciliation rules,
 duplicate-submission prevention, branch-head reassignment auditing,
 audit-log scoping, and notification recipient isolation.
@@ -155,6 +188,8 @@ fms/
   config.py, extensions.py, rbac.py      # configuration, DB/login setup, permission matrix
   models/                                 # User, Branch, ChartOfAccount, Budget*, AuditLog, Notification
   auth/, branches/, budgets/, notifications/, audit/   # blueprints + service layers
+  web/                                    # sign-in, sign-up, password reset, user approval pages
+  templates/, static/                     # Jinja templates and CSS for the web pages
   chart_of_accounts/loader.py             # parses Cash flow.xlsx into ChartOfAccount rows
 docs/REQUIREMENTS.md                      # full specification for this phase
 migrations/                               # Alembic migrations

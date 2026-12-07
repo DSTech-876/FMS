@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ error.code }}{% endblock %}
+{% block main_class %}auth-wrap{% endblock %}
+{% block content %}
+<section class="card auth-card">
+  <h1>{{ error.code }} · {{ error.name }}</h1>
+  <p>{{ error.description }}</p>
+  <p class="footer-link"><a href="{{ url_for('web.dashboard') if current_user.is_authenticated else url_for('web.login') }}">Go back</a></p>
+</section>
+{% endblock %}

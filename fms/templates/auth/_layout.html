@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block main_class %}auth-wrap{% endblock %}
+{% block content %}
+<section class="card auth-card">
+  <h1>{% block heading %}{% endblock %}</h1>
+  {% block subheading %}{% endblock %}
+  {% block form %}{% endblock %}
+</section>
+{% endblock %}

@@ -1,0 +1,191 @@
+import re
+
+import pytest
+
+from fms.models import AuditLog, Notification, User
+from fms.web.security import make_reset_token
+
+CSRF = "test-csrf-token"
+GOOD_PASSWORD = "N3w-Passw0rd!"
+
+
+@pytest.fixture()
+def web(client):
+    with client.session_transaction() as sess:
+        sess["_csrf_token"] = CSRF
+    return client
+
+
+def post(client, url, **data):
+    data.setdefault("csrf_token", CSRF)
+    return client.post(url, data=data)
+
+
+def web_login(client, identifier, password="Sup3rSecret!"):
+    return post(client, "/login", identifier=identifier, password=password)
+
+
+def test_browser_root_redirects_to_login_but_api_clients_get_json(client):
+    resp = client.get("/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
+    assert client.get("/", headers={"Accept": "*/*"}).get_json()["status"] == "ok"
+
+
+def test_protected_page_redirects_but_api_still_401(client):
+    resp = client.get("/dashboard")
+    assert resp.status_code == 302 and "/login?next=/dashboard" in resp.headers["Location"]
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_pages_render(client):
+    for url in ("/login", "/signup", "/forgot-password"):
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert b'name="csrf_token"' in resp.data
+
+
+def test_post_without_csrf_rejected(web, users):
+    resp = web.post("/login", data={"identifier": "admin", "password": "Sup3rSecret!"})
+    assert resp.status_code == 400
+    assert web.get("/api/auth/me").status_code == 401
+
+
+def test_login_by_username_or_email_and_logout(web, users):
+    resp = web_login(web, "viewer@example.gov")
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/dashboard")
+    assert web.get("/dashboard").status_code == 200
+    post(web, "/logout")
+    assert web.get("/api/auth/me").status_code == 401
+    assert web_login(web, "viewer").status_code == 302
+
+
+def test_login_failure_and_unsafe_next_ignored(web, users):
+    resp = web_login(web, "viewer", "wrong-password")
+    assert resp.status_code == 401
+    assert b"Invalid username/email or password" in resp.data
+    resp = post(web, "/login", identifier="viewer", password="Sup3rSecret!",
+                next="//evil.example/x")
+    assert resp.headers["Location"].endswith("/dashboard")
+
+
+def test_signup_creates_inactive_account_and_notifies_admins(web, users, branches):
+    resp = post(web, "/signup", username="new.user", email="New.User@Example.gov",
+                branch_id=str(branches["anad"].id), password=GOOD_PASSWORD,
+                confirm_password=GOOD_PASSWORD)
+    assert resp.status_code == 302
+    user = User.query.filter_by(username="new.user").one()
+    assert user.active is False and user.role == "viewer"
+    assert user.email == "new.user@example.gov"
+    assert user.branch_id == branches["anad"].id
+    assert Notification.query.filter_by(recipient_id=users["admin"].id,
+                                        related_entity_id=user.id).count() == 1
+    assert AuditLog.query.filter_by(action="USER_SIGNUP", entity_id=user.id).count() == 1
+
+    resp = web_login(web, "new.user", GOOD_PASSWORD)
+    assert resp.status_code == 401 and b"awaiting administrator approval" in resp.data
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"password": "short1!", "confirm_password": "short1!"}, b"at least 10"),
+    ({"confirm_password": "Different-Pass1"}, b"do not match"),
+    ({"username": "viewer"}, b"already taken"),
+    ({"email": "VIEWER@example.gov"}, b"already exists"),
+    ({"username": "a b"}, b"Username must be"),
+])
+def test_signup_validation(web, users, overrides, message):
+    data = {"username": "someone", "email": "someone@example.gov",
+            "password": GOOD_PASSWORD, "confirm_password": GOOD_PASSWORD, **overrides}
+    resp = post(web, "/signup", **data)
+    assert resp.status_code == 400 and message in resp.data
+    assert User.query.filter_by(username="someone").count() == 0
+
+
+def test_signup_can_be_disabled(app, client):
+    app.config["ALLOW_SIGNUP"] = False
+    assert client.get("/signup").status_code == 404
+
+
+def _pending_user(db, branches=None):
+    user = User(username="pending", email="pending@example.gov", role="viewer", active=False)
+    user.set_password(GOOD_PASSWORD)
+    db.session.add(user)
+    db.session.commit()
+    return user
+
+
+def test_admin_approves_with_role_and_branch(web, db, users, branches):
+    pending = _pending_user(db)
+    web_login(web, "admin")
+    resp = post(web, f"/admin/users/{pending.id}/activate", role="branch_head", branch_id="")
+    assert resp.status_code == 302
+    assert db.session.get(User, pending.id).active is False  # branch required
+
+    post(web, f"/admin/users/{pending.id}/activate", role="branch_head",
+         branch_id=str(branches["hrma"].id))
+    user = db.session.get(User, pending.id)
+    assert user.active and user.role == "branch_head" and user.branch_id == branches["hrma"].id
+    assert AuditLog.query.filter_by(action="USER_ACTIVATED", entity_id=user.id).count() == 1
+
+
+def test_admin_rejects_pending_account(web, db, users):
+    pending = _pending_user(db)
+    web_login(web, "admin")
+    post(web, f"/admin/users/{pending.id}/reject")
+    assert db.session.get(User, pending.id) is None
+    assert AuditLog.query.filter_by(action="USER_REJECTED", entity_id=pending.id).count() == 1
+
+
+def test_non_admin_cannot_manage_users(web, db, users):
+    pending = _pending_user(db)
+    web_login(web, "director_finance")
+    assert web.get("/admin/users").status_code == 403
+    assert post(web, f"/admin/users/{pending.id}/activate", role="admin").status_code == 403
+    assert db.session.get(User, pending.id).active is False
+
+
+def test_forgot_password_without_smtp_notifies_admins_without_enumeration(web, users):
+    known = post(web, "/forgot-password", identifier="viewer")
+    unknown = post(web, "/forgot-password", identifier="nobody")
+    assert known.status_code == unknown.status_code == 302
+    assert Notification.query.filter_by(recipient_id=users["admin"].id,
+                                        related_entity_id=users["viewer"].id).count() == 1
+
+
+def test_forgot_password_emails_link_when_smtp_configured(app, web, users, monkeypatch):
+    sent = []
+    app.config["SMTP_HOST"] = "smtp.example.gov"
+    app.config["BASE_URL"] = "http://fms.example.gov:8088"
+    monkeypatch.setattr("fms.web.routes.send_mail",
+                        lambda to, subject, body: sent.append((to, body)) or True)
+    post(web, "/forgot-password", identifier="viewer@example.gov")
+    assert len(sent) == 1 and sent[0][0] == "viewer@example.gov"
+    link = re.search(r"http://fms\.example\.gov:8088(/reset-password/\S+)", sent[0][1]).group(1)
+    assert web.get(link).status_code == 200
+
+
+def test_reset_password_is_single_use(web, users):
+    url = f"/reset-password/{make_reset_token(users['viewer'])}"
+    assert web.get(url).status_code == 200
+    resp = post(web, url, password="weak", confirm_password="weak")
+    assert resp.status_code == 400
+
+    resp = post(web, url, password=GOOD_PASSWORD, confirm_password=GOOD_PASSWORD)
+    assert resp.status_code == 302
+    assert web_login(web, "viewer", GOOD_PASSWORD).status_code == 302
+    post(web, "/logout")
+    assert web.get(url).status_code == 400  # token tied to the old password hash
+    assert web_login(web, "viewer").status_code == 401
+
+
+def test_reset_token_rejected_when_tampered_or_expired(app, web, users):
+    token = make_reset_token(users["viewer"])
+    assert web.get(f"/reset-password/{token}x").status_code == 400
+    app.config["PASSWORD_RESET_MAX_AGE"] = -1
+    assert web.get(f"/reset-password/{token}").status_code == 400
+
+
+def test_admin_issues_reset_link(web, users):
+    web_login(web, "admin")
+    resp = post(web, f"/admin/users/{users['viewer'].id}/reset-link")
+    assert resp.status_code == 200 and b"/reset-password/" in resp.data
+    assert AuditLog.query.filter_by(action="PASSWORD_RESET_LINK_ISSUED").count() == 1
