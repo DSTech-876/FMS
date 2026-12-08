@@ -57,3 +57,12 @@ def test_build_cash_flow_workbook_rejects_malformed_fiscal_year(db, branches, us
         build_cash_flow_workbook(
             TEMPLATE_PATH, [submission], fiscal_year="FY2027-2028", title="Test",
         )
+
+
+@pytest.mark.parametrize("fiscal_year", ["0000-0001", "2027-2025", 2027])
+def test_build_cash_flow_workbook_rejects_unusable_fiscal_year(db, branches, users, account, fiscal_year):
+    submission = _make_submission(db, branches, users, account, [100] * 12)
+    with pytest.raises(ExportError):
+        build_cash_flow_workbook(
+            TEMPLATE_PATH, [submission], fiscal_year=fiscal_year, title="Test",
+        )

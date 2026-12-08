@@ -415,3 +415,50 @@ def test_dashboard_shows_role_appropriate_sections(web, users, branches):
     assert b"Budget submissions across all branches" in resp.data
     assert b"Your branch's budget submissions" not in resp.data
 
+
+
+def test_legacy_id_only_cookie_valid_only_at_first_generation(app, db, users):
+    load = app.login_manager._user_callback
+    user = users["viewer"]
+    assert load(str(user.id)) is user
+    user.session_generation = 2
+    db.session.commit()
+    assert load(str(user.id)) is None
+    assert load(f"{user.id}.1") is None
+    assert load(f"{user.id}.2") is user
+
+
+def test_last_admin_guard_holds_sqlite_write_lock(tmp_path):
+    import sqlite3
+
+    from fms import create_app
+    from fms.config import TestConfig
+    from fms.extensions import db
+    from fms.web.routes import _is_last_active_admin
+
+    db_path = tmp_path / "fms.db"
+
+    class FileConfig(TestConfig):
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_path}"
+
+    app = create_app(FileConfig)
+    with app.app_context():
+        db.create_all()
+        admin = User(username="admin", email="admin@example.gov", role="admin")
+        admin.set_password("Sup3rSecret!")
+        db.session.add(admin)
+        db.session.commit()
+
+        assert _is_last_active_admin(admin)
+        other = sqlite3.connect(db_path, timeout=0)
+        try:
+            # A concurrent guard can't start its own write until this commits.
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+            db.session.commit()
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+        finally:
+            other.close()
+            db.session.remove()
+            db.drop_all()

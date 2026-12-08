@@ -1,3 +1,5 @@
+import pytest
+
 from fms.models import BudgetSubmission, DecisionHistory, AuditLog, Notification
 
 from .conftest import login
@@ -236,3 +238,18 @@ def test_submission_blocked_when_negative_balance(client, users, branches, accou
     assert resp.status_code == 422
     errors = " ".join(resp.get_json()["validation_errors"])
     assert "negative" in errors or "reconcile" in errors
+
+
+@pytest.mark.parametrize("fiscal_year", [2027, "2027-2025"])
+def test_api_rejects_non_string_or_non_consecutive_fiscal_year(client, users, branches, fiscal_year):
+    login(client, "branch_head_hrma")
+    resp = client.post(
+        "/api/budgets",
+        json={
+            "branch_id": branches["hrma"].id,
+            "period_type": "yearly",
+            "fiscal_year": fiscal_year,
+            "period_index": 0,
+        },
+    )
+    assert resp.status_code == 400

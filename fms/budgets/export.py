@@ -9,7 +9,7 @@ matches each line item's chart-of-account code.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import MAXYEAR, MINYEAR, datetime
 from io import BytesIO
 from pathlib import Path
 
@@ -120,10 +120,13 @@ def build_cash_flow_workbook(
             if isinstance(cell.value, str) and cell.value.startswith("=") and EXTERNAL_REF_RE.search(cell.value):
                 cell.value = None
 
-    match = re.match(r"^(\d{4})-\d{4}$", fiscal_year or "")
-    if not match:
+    match = re.match(r"^(\d{4})-(\d{4})$", fiscal_year) if isinstance(fiscal_year, str) else None
+    if not match or int(match.group(2)) != int(match.group(1)) + 1:
         raise ExportError(f"Fiscal year '{fiscal_year}' is not in the expected 'YYYY-YYYY' format.")
     start_year = int(match.group(1))
+    # The monthly headers run into the following year, so both must be valid datetime years.
+    if not MINYEAR <= start_year < MAXYEAR:
+        raise ExportError(f"Fiscal year '{fiscal_year}' is out of range.")
     ws.cell(HEADER_ROW, BUDGET_COL).value = f"Budget \n{fiscal_year}"
     for m in range(12):
         year = start_year if m < 9 else start_year + 1

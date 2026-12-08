@@ -7,7 +7,7 @@ from flask import (
     abort, current_app, flash, redirect, render_template, request, url_for,
 )
 from flask_login import current_user, login_required, login_user, logout_user
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -413,9 +413,11 @@ def _is_last_active_admin(user: User) -> bool:
     # Lock every active admin row (in a stable order, to avoid deadlocks
     # between concurrent callers) before counting, so two concurrent
     # edit/disable/delete requests can't both observe "another admin
-    # exists" and commit, leaving none. On SQLite, with_for_update() is a
-    # no-op (the dialect doesn't support row locks), which is fine since
-    # SQLite already serializes writers.
+    # exists" and commit, leaving none. SQLite ignores with_for_update(), so
+    # there we first take the database's write (RESERVED) lock; it is held
+    # until the caller commits or rolls back, serializing concurrent guards.
+    if db.session.get_bind().dialect.name == "sqlite":
+        db.session.execute(text("UPDATE users SET id = id WHERE 0"))
     active_admins = (
         User.query.filter(User.role == Role.ADMIN.value, User.active.is_(True))
         .order_by(User.id)
@@ -796,12 +798,14 @@ def admin_edit_branch(branch_id):
     branch.code = code
     branch.head_user_id = head.id if head else None
     released = []
-    if head is not None:
-        head.branch_id = branch.id
-        # A user can only head one branch; clear any stale headship left
-        # over from a previous assignment so the two don't fall out of sync.
-        released = _release_branch_headships(head, keep_branch_id=branch.id)
     try:
+        if head is not None:
+            head.branch_id = branch.id
+            # A user can only head one branch; clear any stale headship left
+            # over from a previous assignment so the two don't fall out of
+            # sync. Its query autoflushes the pending branch update, so it
+            # must run inside this block to catch duplicate name/code errors.
+            released = _release_branch_headships(head, keep_branch_id=branch.id)
         db.session.flush()
     except IntegrityError:
         db.session.rollback()

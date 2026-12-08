@@ -233,3 +233,17 @@ def test_returned_budget_shows_reviewer_comment_to_branch_head(web, users, accou
 def test_theme_toggle_is_on_every_page(client, users):
     page = client.get("/login").data
     assert b"data-theme-toggle" in page and b"theme.js" in page
+
+
+def test_review_queue_respects_non_review_state_filter(web, users, account):
+    web_login(web, "branch_head_hrma")
+    submission = _create_draft(web, account)
+    post(web, f"/budgets/{submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1200")
+    post(web, f"/budgets/{submission.id}/submit")
+    post(web, "/logout")
+
+    web_login(web, "director_finance")
+    assert b"Review queue (1)" in web.get("/budgets?state=submitted").data
+    assert b"Review queue (0)" in web.get("/budgets?state=approved").data
+    assert b"Review queue (0)" in web.get("/budgets?state=draft").data

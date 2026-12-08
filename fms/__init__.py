@@ -21,13 +21,17 @@ def create_app(config_object: type = Config) -> Flask:
         # an administrator disables (or deletes) the account. The id also
         # carries the session generation (see User.get_id); a mismatch means
         # the cookie predates a disable, so it must not resurrect the session.
+        # Legacy cookies (bare numeric id, issued before generations existed)
+        # are only honoured while the account is still at generation 1.
         raw_id, _, generation = user_id.partition(".")
         if not raw_id.isdigit():
             return None
         user = db.session.get(User, int(raw_id))
         if user is None or not user.active:
             return None
-        if generation and generation != str(user.session_generation):
+        if generation != str(user.session_generation) and not (
+            generation == "" and user.session_generation == 1
+        ):
             return None
         return user
 
