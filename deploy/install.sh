@@ -91,6 +91,8 @@ ENV
   chown "${FMS_USER}:${FMS_GROUP}" .env
   chmod 600 .env
 fi
+chown "${FMS_USER}:${FMS_GROUP}" .env
+chmod 600 .env
 port="$(grep -E '^FMS_PORT=' .env | tail -1 | cut -d= -f2)"
 port="${port:-8088}"
 
@@ -115,6 +117,11 @@ as_user env FMS_ADMIN_PASSWORD="${FMS_ADMIN_PASSWORD:-}" bash -c \
   'set -a; source .env; set +a; .venv/bin/python seed.py'
 as_user git rev-parse HEAD > .deployed_rev
 chown "${FMS_USER}:${FMS_GROUP}" .deployed_rev
+
+# Show the generated admin credential now: seed.py has already created the
+# account at this point, so it must not be lost if a later step (systemd
+# restart, health check) fails.
+[ -n "${admin_note}" ] && echo "==> ${admin_note}"
 
 echo "==> Installing systemd units"
 render() {
@@ -144,7 +151,6 @@ echo "==> Waiting for FMS to respond on port ${port}"
 for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
     echo "==> FMS is up: http://$(hostname -I 2>/dev/null | awk '{print $1}'):${port}/"
-    [ -n "${admin_note}" ] && echo "==> ${admin_note}"
     exit 0
   fi
   sleep 2

@@ -8,6 +8,13 @@ from ..extensions import db
 
 class User(db.Model, UserMixin):
     __tablename__ = "users"
+    # On SQLite, plain "INTEGER PRIMARY KEY" reuses the highest deleted
+    # rowid; sqlite_autoincrement forces real AUTOINCREMENT semantics so a
+    # deleted user's id is never reassigned to a later account (a stale
+    # session/remember cookie must not resolve to a different user, and
+    # audit entries must stay tied to one identity). PostgreSQL's serial/
+    # identity sequences already behave this way by default.
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False, index=True)
@@ -19,6 +26,9 @@ class User(db.Model, UserMixin):
     # Set when an administrator disables an approved account; distinguishes
     # disabled accounts from sign-ups still awaiting approval.
     disabled_at = db.Column(db.DateTime, nullable=True)
+    # Bumped whenever this account is disabled, so any session/remember-me
+    # cookie issued before the disable is rejected even after re-enabling.
+    session_generation = db.Column(db.Integer, nullable=False, default=1)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -32,6 +42,11 @@ class User(db.Model, UserMixin):
 
     def check_password(self, raw_password: str) -> bool:
         return check_password_hash(self.password_hash, raw_password)
+
+    def get_id(self) -> str:  # overrides UserMixin: binds the session/remember
+        # cookie to the current generation, so rotating it invalidates
+        # cookies issued under an earlier generation.
+        return f"{self.id}.{self.session_generation}"
 
     @property
     def is_active(self) -> bool:  # overrides UserMixin default

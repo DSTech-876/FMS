@@ -10,9 +10,11 @@ Group=@FMS_GROUP@
 WorkingDirectory=@FMS_DIR@
 RuntimeDirectory=fms
 Environment=FMS_PID_FILE=/run/fms/fms.pid
-# Pull the latest code from GitHub before starting. The leading "-" means a
-# failed pull (e.g. no network at boot) still starts the current version.
-ExecStartPre=-@FMS_DIR@/update.sh
+# Pull the latest code from GitHub before starting. update.sh itself treats
+# a failed fetch (e.g. no network at boot) as non-fatal and starts the
+# current version; a real dependency-install or migration failure must stay
+# fatal here so the service doesn't start a half-updated checkout.
+ExecStartPre=@FMS_DIR@/update.sh
 ExecStart=@FMS_DIR@/run.sh
 ExecReload=/bin/kill -HUP $MAINPID
 KillMode=mixed

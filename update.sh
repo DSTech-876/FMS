@@ -16,10 +16,20 @@ main() {
 
   FMS_ENV_FILE="${FMS_ENV_FILE:-.env}"
   if [ -f "${FMS_ENV_FILE}" ]; then
+    # Preserve explicitly-set environment variables (e.g.
+    # `FMS_BRANCH=develop ./update.sh`) so they take precedence over the
+    # .env file's defaults instead of being silently overwritten by it.
+    local preset
+    preset="$(env | grep -E '^FMS_[A-Z0-9_]*=' || true)"
     set -a
     # shellcheck disable=SC1090
     source "${FMS_ENV_FILE}"
     set +a
+    if [ -n "${preset}" ]; then
+      while IFS= read -r line; do
+        export "${line?}"
+      done <<< "${preset}"
+    fi
   fi
 
   local remote="${FMS_REMOTE:-origin}"
@@ -27,15 +37,17 @@ main() {
   local pid_file="${FMS_PID_FILE:-fms.pid}"
   local rev_file=".deployed_rev"
 
-  # Prevent overlapping runs (boot-time pull vs. the periodic timer).
+  # Prevent overlapping runs (boot-time pull vs. the periodic timer). Wait
+  # for any in-progress update/restart instead of skipping, so fms.service
+  # never starts against a half-updated checkout.
   exec 9>".update.lock"
-  if ! flock -n 9; then
-    echo "==> Another update is already running; skipping"
-    return 0
-  fi
+  flock 9
 
   echo "==> Fetching latest changes from ${remote}/${branch}"
-  git fetch --quiet "${remote}" "${branch}"
+  if ! git fetch --quiet "${remote}" "${branch}"; then
+    echo "!! Fetch failed (offline?); continuing with current checkout" >&2
+    return 0
+  fi
 
   local before_rev after_rev deployed_rev
   before_rev="$(git rev-parse HEAD)"

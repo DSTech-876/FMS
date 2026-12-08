@@ -34,3 +34,28 @@ def test_non_admin_cannot_assign_branch_head(client, users, branches, username):
         json={"user_id": users["branch_head_anad"].id},
     )
     assert resp.status_code == 403
+
+
+def test_assign_head_rejects_inactive_user(client, users, branches, db):
+    login(client, "admin")
+    users["branch_head_anad"].active = False
+    db.session.commit()
+    resp = client.post(
+        f"/api/branches/{branches['anad'].id}/head",
+        json={"user_id": users["branch_head_anad"].id},
+    )
+    assert resp.status_code == 404
+    assert db.session.get(type(branches["anad"]), branches["anad"].id).head_user_id is None
+
+
+def test_assign_head_clears_stale_headship_on_other_branch(client, users, branches, db):
+    login(client, "admin")
+    user = users["branch_head_anad"]
+    client.post(f"/api/branches/{branches['anad'].id}/head", json={"user_id": user.id})
+    assert db.session.get(type(branches["anad"]), branches["anad"].id).head_user_id == user.id
+
+    resp = client.post(f"/api/branches/{branches['hrma'].id}/head", json={"user_id": user.id})
+    assert resp.status_code == 200
+    db.session.expire_all()
+    assert db.session.get(type(branches["anad"]), branches["anad"].id).head_user_id is None
+    assert db.session.get(type(branches["hrma"]), branches["hrma"].id).head_user_id == user.id

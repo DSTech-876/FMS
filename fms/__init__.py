@@ -18,9 +18,18 @@ def create_app(config_object: type = Config) -> Flask:
     @login_manager.user_loader
     def load_user(user_id):
         # Returning None for inactive users ends existing sessions as soon as
-        # an administrator disables (or deletes) the account.
-        user = db.session.get(User, int(user_id))
-        return user if user is not None and user.active else None
+        # an administrator disables (or deletes) the account. The id also
+        # carries the session generation (see User.get_id); a mismatch means
+        # the cookie predates a disable, so it must not resurrect the session.
+        raw_id, _, generation = user_id.partition(".")
+        if not raw_id.isdigit():
+            return None
+        user = db.session.get(User, int(raw_id))
+        if user is None or not user.active:
+            return None
+        if generation and generation != str(user.session_generation):
+            return None
+        return user
 
     @login_manager.unauthorized_handler
     def unauthorized():

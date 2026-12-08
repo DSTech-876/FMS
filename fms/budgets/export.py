@@ -45,15 +45,20 @@ def _aggregate(submissions: list[BudgetSubmission]) -> dict[str, dict]:
     totals: dict[str, dict] = {}
     for submission in submissions:
         for item in submission.line_items:
+            amounts = item.monthly_amounts or []
+            if len(amounts) != 12:
+                raise ExportError(
+                    f"Submission {submission.id} has {len(amounts)} monthly amounts "
+                    "for account "
+                    f"{item.account.code}; expected 12 (Apr-Mar)."
+                )
             entry = totals.setdefault(
                 item.account.code,
                 {"description": item.account.description, "annual": 0.0, "monthly": [0.0] * 12},
             )
             entry["annual"] += float(item.annual_amount or 0)
-            amounts = item.monthly_amounts or []
             for m in range(12):
-                if m < len(amounts):
-                    entry["monthly"][m] += float(amounts[m] or 0)
+                entry["monthly"][m] += float(amounts[m] or 0)
     return totals
 
 
@@ -62,11 +67,15 @@ def _is_section_header(ws, row: int) -> bool:
 
 
 def _repair_section_subtotals(ws) -> None:
-    """Point every section header's subtotal (F-T) at its whole section.
+    """Point every section header's subtotal (F-T) at its whole section, and
+    make the "TOTAL HEAD" row sum those repaired section headers.
 
     Some headers in the template have no subtotal formula or a range that
     stops short of the section's last line, which would leave exported
-    figures out of the "TOTAL HEAD" row.
+    figures out of the "TOTAL HEAD" row. The total row itself can also be a
+    literal value (e.g. a stale 0) rather than a formula, which otherwise
+    leaves "Total to Date"/"Balance on Budget" at zero even though the
+    section subtotals are correct.
     """
     headers = [r for r in range(FIRST_DATA_ROW, ws.max_row + 1) if _is_section_header(ws, r)]
     total_row = next(
@@ -81,6 +90,12 @@ def _repair_section_subtotals(ws) -> None:
         for col in range(BUDGET_COL, LAST_COL + 1):
             letter = get_column_letter(col)
             ws.cell(row, col).value = f"=SUM({letter}{row + 1}:{letter}{last})"
+
+    if headers and total_row <= ws.max_row:
+        for col in range(BUDGET_COL, LAST_COL + 1):
+            letter = get_column_letter(col)
+            refs = "+".join(f"{letter}{row}" for row in headers)
+            ws.cell(total_row, col).value = f"={refs}"
 
 
 def build_cash_flow_workbook(
@@ -105,7 +120,10 @@ def build_cash_flow_workbook(
             if isinstance(cell.value, str) and cell.value.startswith("=") and EXTERNAL_REF_RE.search(cell.value):
                 cell.value = None
 
-    start_year = int(fiscal_year.split("-")[0])
+    match = re.match(r"^(\d{4})-\d{4}$", fiscal_year or "")
+    if not match:
+        raise ExportError(f"Fiscal year '{fiscal_year}' is not in the expected 'YYYY-YYYY' format.")
+    start_year = int(match.group(1))
     ws.cell(HEADER_ROW, BUDGET_COL).value = f"Budget \n{fiscal_year}"
     for m in range(12):
         year = start_year if m < 9 else start_year + 1

@@ -12,10 +12,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 # gunicorn does not read .env itself, so export everything from it here.
 FMS_ENV_FILE="${FMS_ENV_FILE:-.env}"
 if [ -f "${FMS_ENV_FILE}" ]; then
+  # Preserve explicitly-set environment variables (e.g.
+  # `FMS_PORT=9000 ./run.sh`) so they take precedence over the .env file's
+  # defaults instead of being silently overwritten by it.
+  preset="$(env | grep -E '^FMS_[A-Z0-9_]*=' || true)"
   set -a
   # shellcheck disable=SC1090
   source "${FMS_ENV_FILE}"
   set +a
+  if [ -n "${preset}" ]; then
+    while IFS= read -r line; do
+      export "${line?}"
+    done <<< "${preset}"
+  fi
 fi
 
 FMS_PORT="${FMS_PORT:-8088}"

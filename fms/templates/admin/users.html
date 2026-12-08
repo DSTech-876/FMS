@@ -72,7 +72,7 @@
         </form>
         {% if u.id != current_user.id %}
         <form method="post" action="{{ url_for('web.admin_disable_user', user_id=u.id) }}" class="inline"
-              onsubmit="return confirm('Disable {{ u.username }}? They will be signed out and unable to sign in.');">
+              onsubmit="return confirm('Disable this user? They will be signed out and unable to sign in.');">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="small">Disable</button>
         </form>
@@ -85,7 +85,7 @@
         {% endif %}
         {% if u.id != current_user.id %}
         <form method="post" action="{{ url_for('web.admin_delete_user', user_id=u.id) }}" class="inline"
-              onsubmit="return confirm('Permanently delete {{ u.username }}? This cannot be undone.');">
+              onsubmit="return confirm('Permanently delete this user? This cannot be undone.');">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="small danger">Delete</button>
         </form>
@@ -106,7 +106,7 @@
           <button type="submit" class="small primary">Approve</button>
         </form>
         <form method="post" action="{{ url_for('web.admin_reject_user', user_id=u.id) }}" class="inline"
-              onsubmit="return confirm('Reject and delete {{ u.username }}?');">
+              onsubmit="return confirm('Reject and delete this user?');">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="small danger">Reject</button>
         </form>
