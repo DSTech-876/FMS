@@ -270,6 +270,9 @@ def test_api_updates_line_item_while_editable(client, users, branches, account, 
     url = f"/api/budgets/{submission_id}/line-items/{item_id}"
 
     assert client.put(url, json={"annual_amount": "lots"}).status_code == 400
+    huge = int("9" * 401)  # an int too large to convert to float
+    assert client.put(url, json={"annual_amount": huge}).status_code == 400
+    assert client.put(url, json={"annual_amount": 100, "monthly_amounts": [huge]}).status_code == 400
     updated = client.put(url, json={"annual_amount": 2400, "monthly_amounts": [200] * 12})
     assert updated.status_code == 200
     line = updated.get_json()["line_items"][0]

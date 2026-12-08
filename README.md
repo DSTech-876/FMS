@@ -130,7 +130,8 @@ entries, which can happen with the default `sync` worker class.
 `update.sh` fast-forwards the deployed checkout to the latest commit on
 `origin/main`, lists the changed files, reinstalls dependencies, applies
 pending migrations, and gracefully reloads the running server (via `SIGHUP`)
-if the gunicorn PID file is present:
+if the gunicorn PID file is present. Migrations (`flask db upgrade`) run on
+every invocation, even when the checkout is already up to date:
 ```bash
 ./update.sh
 FMS_BRANCH=develop ./update.sh   # track a different branch

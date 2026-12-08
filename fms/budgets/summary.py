@@ -16,7 +16,12 @@ from ..models import BudgetSubmission, ChartOfAccount
 
 CODE_QUERY_RE = re.compile(r"^\d+(\.\d+){0,3}$")
 NO_ACTIVITY = "No activity specified"
+MONTHS = 12
 MONTH_NAMES = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
+
+
+class SummaryError(Exception):
+    pass
 
 
 @dataclass
@@ -34,7 +39,9 @@ class Totals:
 
     def add(self, annual: float, monthly: list[float]) -> None:
         self.annual += annual
-        for m, amount in enumerate(monthly[:12]):
+        if len(monthly) > MONTHS:
+            raise SummaryError(f"Expected at most {MONTHS} monthly amounts, got {len(monthly)}.")
+        for m, amount in enumerate(monthly):
             self.monthly[m] += amount
 
 
@@ -114,13 +121,20 @@ def build_summary(submissions: list[BudgetSubmission], activity_query: str = "",
                 continue
             if object_query and not _object_matches(object_query, account, object_class):
                 continue
+            amounts = item.monthly_amounts or []
+            if len(amounts) > MONTHS:
+                raise SummaryError(
+                    f"Budget {submission.id} ({submission.branch.name}) has {len(amounts)} "
+                    f"monthly amounts for account {account.code}; expected at most "
+                    f"{MONTHS} (Apr-Mar). Correct the line item before viewing the summary."
+                )
             row = rows.setdefault(
                 (activity, account.id), ObjectRow(account=account, object_class=object_class)
             )
             row.branches.add(submission.branch.name)
             row.totals.add(
                 float(item.annual_amount or 0),
-                [float(a or 0) for a in (item.monthly_amounts or [])],
+                [float(a or 0) for a in amounts],
             )
             used_submissions.add(submission.id)
 
@@ -190,14 +204,18 @@ def build_summary_workbook(summary: Summary, *, title: str, filters: list[str]) 
     r = header_row + 1
     for group in summary.activities:
         for row in group.rows:
-            ws.cell(r, 1, group.name)
+            # Activities are user input; store them as text so a leading "="
+            # is never evaluated as a formula when the export is opened.
+            ws.cell(r, 1, group.name).data_type = "s"
             ws.cell(r, 2, row.account.code)
             ws.cell(r, 3, row.object_class)
             ws.cell(r, 4, row.account.description)
             ws.cell(r, 5, ", ".join(sorted(row.branches)))
             write_amounts(r, row.totals)
             r += 1
-        ws.cell(r, 1, f"Total – {group.name}").font = bold
+        total_cell = ws.cell(r, 1, f"Total – {group.name}")
+        total_cell.data_type = "s"
+        total_cell.font = bold
         write_amounts(r, group.totals, bold)
         for col in range(1, len(headers) + 1):
             ws.cell(r, col).fill = subtotal_fill

@@ -17,7 +17,7 @@ from ..audit import record_audit
 from ..budgets import services
 from ..budgets.export import ExportError, build_cash_flow_workbook
 from ..budgets.services import BudgetError
-from ..budgets.summary import MONTH_NAMES, build_summary, build_summary_workbook
+from ..budgets.summary import MONTH_NAMES, SummaryError, build_summary, build_summary_workbook
 from ..extensions import db
 from ..models import Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount
 from ..models.budget import BudgetState, PeriodType
@@ -373,11 +373,16 @@ def _summary_request():
     states = SUMMARY_SCOPES[scope][1]
     if states:
         query = query.filter(BudgetSubmission.state.in_(states))
-    summary = build_summary(
-        query.order_by(BudgetSubmission.id).all(),
-        activity_query=filters["activity"],
-        object_query=filters["object"],
-    )
+    try:
+        summary = build_summary(
+            query.order_by(BudgetSubmission.id).all(),
+            activity_query=filters["activity"],
+            object_query=filters["object"],
+        )
+    except SummaryError as err:
+        current_app.logger.error("Budget summary failed: %s", err)
+        flash(str(err), "error")
+        abort(redirect(url_for("web.budgets_list")))
     return summary, filters, fiscal_years
 
 

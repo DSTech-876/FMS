@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Pull the latest FMS code from GitHub, update dependencies/migrations, and
-# gracefully reload the running gunicorn server (started via ./run.sh).
+# Pull the latest FMS code from GitHub, update dependencies, apply database
+# migrations (on every run, even when the code is unchanged), and gracefully
+# reload the running gunicorn server (started via ./run.sh).
 #
 # Usage:
 #   ./update.sh                  # pull "origin main" and reload
@@ -69,12 +70,6 @@ main() {
 
   # Compare against the last *successfully deployed* revision, so a run that
   # failed after pulling (e.g. pip/migration error) is retried next time.
-  deployed_rev="$(cat "${rev_file}" 2>/dev/null || true)"
-  if [ "${deployed_rev}" = "${after_rev}" ] && [ -z "${FMS_FORCE:-}" ]; then
-    echo "==> Already up to date (${after_rev})"
-    return 0
-  fi
-
   if [ -d ".venv" ]; then
     # venv's activate script references unset variables, which trips `set -u`.
     set +u
@@ -82,12 +77,23 @@ main() {
     source .venv/bin/activate
     set -u
   fi
+  export FLASK_APP=wsgi.py
+
+  deployed_rev="$(cat "${rev_file}" 2>/dev/null || true)"
+  if [ "${deployed_rev}" = "${after_rev}" ] && [ -z "${FMS_FORCE:-}" ]; then
+    # Always apply migrations (a no-op when the schema is current) so a
+    # database that is new, restored or otherwise behind the code is upgraded
+    # even when the checkout itself hasn't changed.
+    echo "==> Applying database migrations"
+    flask db upgrade
+    echo "==> Already up to date (${after_rev})"
+    return 0
+  fi
 
   echo "==> Installing/updating Python dependencies"
   pip install --quiet --disable-pip-version-check --retries 10 --timeout 60 -r requirements.txt
 
   echo "==> Applying database migrations"
-  export FLASK_APP=wsgi.py
   flask db upgrade
 
   echo "${after_rev}" > "${rev_file}"

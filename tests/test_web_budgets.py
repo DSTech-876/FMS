@@ -389,3 +389,32 @@ def test_object_code_search_matches_by_segment(app, account, more_accounts):
     assert _object_matches("2.1", account, "")
     assert not _object_matches("2.1", more_accounts["travel"], "")
     assert _object_matches("employees", account, "COMPENSATION OF EMPLOYEES")
+
+
+def test_summary_export_writes_formula_like_activity_as_text(web, users, account):
+    import zipfile
+    from io import BytesIO
+
+    _submitted_budget(web, "branch_head_hrma", [(account.id, "1200", "=1+1")])
+    web_login(web, "director_finance")
+    resp = web.get("/budgets/summary.xlsx")
+    ws = _open_xlsx(resp).active
+    assert (ws["A5"].value, ws["A5"].data_type) == ("=1+1", "s")
+    assert ws["A6"].value == "Total – =1+1" and ws["A6"].data_type == "s"
+    sheet_xml = zipfile.ZipFile(BytesIO(resp.data)).read("xl/worksheets/sheet1.xml")
+    assert b"<f>" not in sheet_xml
+
+
+def test_summary_rejects_more_than_twelve_monthly_amounts(web, users, account, db):
+    submission = _submitted_budget(web, "branch_head_hrma", [(account.id, "600", "Lab")])
+    item = submission.line_items[0]
+    item.annual_amount = 650
+    item.monthly_amounts = [50] * 13
+    db.session.commit()
+
+    web_login(web, "director_finance")
+    for url in ("/budgets/summary", "/budgets/summary.xlsx"):
+        resp = web.get(url)
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/budgets")
+        page = web.get(resp.headers["Location"]).data.decode()
+        assert "has 13 monthly amounts for account 2.1.1.1" in page
