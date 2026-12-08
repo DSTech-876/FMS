@@ -140,7 +140,10 @@ def _postable_account(account_id):
 def _is_amount(value) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return False
-    return math.isfinite(value)
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # e.g. a huge JSON integer that can't convert to float
+        return False
 
 
 def _check_amounts(annual_amount, monthly_amounts) -> None:
