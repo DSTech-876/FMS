@@ -44,7 +44,10 @@
       {% else %}Budget submissions you are allowed to view.{% endif %}
     </p>
   </div>
-  {% if can_create %}<div class="page-actions"><a class="button primary" href="{{ url_for('web.budgets_new') }}">{{ icon('plus') }}New budget</a></div>{% endif %}
+  {% if can_create or can_view_budget_summary %}<div class="page-actions">
+    {% if can_view_budget_summary %}<a class="button" href="{{ url_for('web.budgets_summary') }}">{{ icon('filter') }}Summary by activity &amp; object</a>{% endif %}
+    {% if can_create %}<a class="button primary" href="{{ url_for('web.budgets_new') }}">{{ icon('plus') }}New budget</a>{% endif %}
+  </div>{% endif %}
 </div>
 
 {% if can_review %}

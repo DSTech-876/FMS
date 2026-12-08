@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "budgets/_line_item_form.html" import line_item_form %}
+{% block title %}Edit line item · Budget #{{ submission.id }}{% endblock %}
+{% set month_names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"] %}
+{% block content %}
+<a class="breadcrumb" href="{{ url_for('web.budgets_detail', submission_id=submission.id) }}">{{ icon('back') }}Back to budget #{{ submission.id }}</a>
+<h1>Edit line item</h1>
+<p class="muted">{{ submission.branch.name }} · {{ period_label(submission) }} · FY {{ submission.fiscal_year }}
+  · currently {{ item.account.code }} — {{ item.account.description }}</p>
+
+{% set last_decision = submission.decisions[-1] if submission.decisions else None %}
+{% if submission.state == 'returned_for_revision' and last_decision and last_decision.comment %}
+<div class="alert alert-warning" role="status"><div>
+  <p><strong>Returned for revision by {{ last_decision.actor.username }}:</strong> {{ last_decision.comment }}</p>
+</div></div>
+{% endif %}
+
+<section class="card">
+  {{ line_item_form(url_for('web.budgets_edit_line_item', submission_id=submission.id, item_id=item.id), accounts, form,
+                    known_activities, 'Save changes', month_names, editing=True) }}
+  <p class="hint"><a href="{{ url_for('web.budgets_detail', submission_id=submission.id) }}">Cancel</a> and keep the line item as it is.</p>
+</section>
+{% endblock %}

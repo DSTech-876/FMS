@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Budget summary{% endblock %}
+{% macro money(v) %}{{ "{:,.2f}".format(v) }}{% endmacro %}
+{% macro amount_cells(t, tag="td") %}
+  <{{ tag }} class="num">{{ money(t.annual) }}</{{ tag }}>
+  {% for v in t.monthly %}<{{ tag }} class="num">{{ money(v) }}</{{ tag }}>{% endfor %}
+  <{{ tag }} class="num">{{ money(t.to_date) }}</{{ tag }}>
+  <{{ tag }} class="num{% if t.balance < 0 %} neg{% endif %}">{{ money(t.balance) }}</{{ tag }}>
+{% endmacro %}
+{% block content %}
+<a class="breadcrumb" href="{{ url_for('web.budgets_list') }}">{{ icon('back') }}Back to budgets</a>
+<div class="page-head">
+  <div>
+    <h1>Budget summary by activity and object</h1>
+    <p class="muted">Line items from every branch, totalled for each activity and chart-of-account object.</p>
+  </div>
+  {% if summary.row_count %}
+  <div class="page-actions">
+    <a class="button success" href="{{ url_for('web.budgets_summary_export', **request.args) }}">{{ icon('download') }}Export to Excel</a>
+  </div>
+  {% endif %}
+</div>
+
+<section class="card">
+  <form method="get" class="summary-filters" role="search">
+    <div class="form-grid">
+      <div>
+        <label for="activity_q">Search activities</label>
+        <input type="search" id="activity_q" name="activity" value="{{ filters.activity }}" list="known_activities"
+               placeholder="e.g. forensic">
+        <datalist id="known_activities">{% for a in known_activities %}<option value="{{ a }}">{% endfor %}</datalist>
+      </div>
+      <div>
+        <label for="object_q">Search objects</label>
+        <input type="search" id="object_q" name="object" value="{{ filters.object }}"
+               placeholder="Code (2.1) or name (salaries)">
+      </div>
+      <div>
+        <label for="fiscal_year">Fiscal year</label>
+        <select id="fiscal_year" name="fiscal_year">
+          <option value="">Any fiscal year</option>
+          {% for fy in fiscal_years %}<option value="{{ fy }}" {% if filters.fiscal_year == fy %}selected{% endif %}>FY {{ fy }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="branch_id">Branch</label>
+        <select id="branch_id" name="branch_id">
+          <option value="">All branches</option>
+          {% for b in branches %}<option value="{{ b.id }}" {% if filters.branch_id == b.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="scope">Budgets included</label>
+        <select id="scope" name="scope">
+          {% for value, (label, _) in scopes.items() %}<option value="{{ value }}" {% if filters.scope == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="submit" class="small primary">{{ icon('filter') }}Search</button>
+      <a class="button small" href="{{ url_for('web.budgets_summary') }}">Clear</a>
+    </div>
+  </form>
+</section>
+
+<div class="grid">
+  <section class="card stat-card"><h2>Total budget</h2><p class="stat">{{ money(summary.totals.annual) }}</p></section>
+  <section class="card stat-card"><h2>Activities</h2><p class="stat">{{ summary.activities|length }}</p></section>
+  <section class="card stat-card"><h2>Object lines</h2><p class="stat">{{ summary.row_count }}</p></section>
+  <section class="card stat-card"><h2>Budgets</h2><p class="stat">{{ summary.submission_count }}</p></section>
+</div>
+
+<section class="dash-section">
+  <h2>By activity and object</h2>
+  <div class="table-wrap">
+  <table class="budget-lines summary-sheet">
+    <thead>
+      <tr>
+        <th>Object</th><th>Description</th><th>Object class</th><th>Branches</th><th class="num">Budget</th>
+        {% for name in month_names %}<th class="num">{{ name }}</th>{% endfor %}
+        <th class="num">Total</th><th class="num">Balance</th>
+      </tr>
+    </thead>
+    {% for group in summary.activities %}
+    <tbody>
+      <tr class="group-head"><th colspan="19" scope="colgroup">{{ group.name }}</th></tr>
+      {% for row in group.rows %}
+      <tr>
+        <td>{{ row.account.code }}</td>
+        <td>{{ row.account.description }}</td>
+        <td>{{ row.object_class or "—" }}</td>
+        <td>{{ row.branches|sort|join(", ") }}</td>
+        {{ amount_cells(row.totals) }}
+      </tr>
+      {% endfor %}
+      <tr class="subtotal"><th colspan="4">Total – {{ group.name }}</th>{{ amount_cells(group.totals, "th") }}</tr>
+    </tbody>
+    {% else %}
+    <tbody><tr><td colspan="19" class="muted">No budget line items match these filters.</td></tr></tbody>
+    {% endfor %}
+    {% if summary.activities %}
+    <tfoot><tr><th colspan="4">Grand total</th>{{ amount_cells(summary.totals, "th") }}</tr></tfoot>
+    {% endif %}
+  </table>
+  </div>
+</section>
+
+{% if summary.object_classes %}
+<section class="dash-section">
+  <h2>Totals by object class</h2>
+  <div class="table-wrap">
+  <table class="budget-lines">
+    <thead>
+      <tr><th>Code</th><th>Object class</th><th class="num">Budget</th>
+        {% for name in month_names %}<th class="num">{{ name }}</th>{% endfor %}
+        <th class="num">Total</th><th class="num">Balance</th></tr>
+    </thead>
+    <tbody>
+    {% for oc in summary.object_classes %}
+      <tr><td>{{ oc.code }}</td><td>{{ oc.name }}</td>{{ amount_cells(oc.totals) }}</tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><th colspan="2">Grand total</th>{{ amount_cells(summary.totals, "th") }}</tr></tfoot>
+  </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

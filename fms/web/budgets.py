@@ -17,6 +17,7 @@ from ..audit import record_audit
 from ..budgets import services
 from ..budgets.export import ExportError, build_cash_flow_workbook
 from ..budgets.services import BudgetError
+from ..budgets.summary import MONTH_NAMES, build_summary, build_summary_workbook
 from ..extensions import db
 from ..models import Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount
 from ..models.budget import BudgetState, PeriodType
@@ -111,6 +112,66 @@ def _spread_evenly(annual: Decimal) -> list[Decimal]:
     return months
 
 
+def _format_amount(value) -> str:
+    return f"{Decimal(str(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):f}"
+
+
+def _postable_accounts():
+    return (
+        ChartOfAccount.query.filter_by(is_header=False)
+        .order_by(ChartOfAccount.obj, ChartOfAccount.s1, ChartOfAccount.s2, ChartOfAccount.s3)
+        .all()
+    )
+
+
+def _known_activities() -> list[str]:
+    """Activities already used on any budget, offered as suggestions so each
+    activity is spelled the same way across branches on the summary sheet."""
+    query = (
+        db.session.query(BudgetLineItem.activity)
+        .filter(BudgetLineItem.activity.isnot(None))
+        .distinct()
+    )
+    return sorted({a for (a,) in query}, key=str.casefold)
+
+
+def _empty_line_item_form() -> dict:
+    return {"account_id": None, "activity": "", "annual_amount": "", "months": [""] * 12}
+
+
+def _submitted_line_item_form() -> dict:
+    account_id = request.form.get("account_id", "")
+    return {
+        "account_id": int(account_id) if account_id.isdigit() else None,
+        "activity": request.form.get("activity", ""),
+        "annual_amount": request.form.get("annual_amount", ""),
+        "months": [request.form.get(f"month_{m}", "") for m in range(1, 13)],
+        "spread_evenly": bool(request.form.get("spread_evenly")),
+    }
+
+
+def _parse_line_item_form():
+    """Parse the add/edit line-item form; raises ValueError with a
+    user-facing message. Blank months spread the annual amount evenly."""
+    account_id = request.form.get("account_id", "")
+    account = db.session.get(ChartOfAccount, int(account_id)) if account_id.isdigit() else None
+    if account is None or account.is_header:
+        raise ValueError("Select a valid chart-of-account line.")
+    try:
+        activity = services.normalize_activity(request.form.get("activity", ""))
+    except BudgetError as err:
+        raise ValueError(err.message)
+    annual = _parse_amount(request.form.get("annual_amount", ""))
+    monthly = [_parse_amount(request.form.get(f"month_{m}", "")) for m in range(1, 13)]
+    if annual is None:
+        raise ValueError("Enter the annual amount.")
+    if request.form.get("spread_evenly") or all(m is None for m in monthly):
+        monthly = _spread_evenly(annual)
+    else:
+        monthly = [m if m is not None else Decimal("0") for m in monthly]
+    return account, activity, annual, [float(m) for m in monthly]
+
+
 @bp.app_context_processor
 def _inject_budget_helpers():
     return {
@@ -118,6 +179,7 @@ def _inject_budget_helpers():
             user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS)
             or user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS)
         ),
+        "can_view_budget_summary": user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET),
         "period_label": period_label,
         "state_badge": lambda state: STATE_BADGES.get(state, "muted"),
     }
@@ -267,6 +329,102 @@ def budgets_export_one(submission_id):
     )
 
 
+SUMMARY_SCOPES = {
+    "submitted": (
+        "Submitted, under review & approved",
+        (BudgetState.SUBMITTED.value, BudgetState.UNDER_REVIEW.value, BudgetState.APPROVED.value),
+    ),
+    "approved": ("Approved only", (BudgetState.APPROVED.value,)),
+    "awaiting_review": ("Awaiting review", REVIEW_STATES),
+    "all": ("Any status (including drafts)", None),
+}
+
+
+def _summary_request():
+    """Read the summary-sheet filters and load the matching budgets."""
+    if not user_has_permission(current_user, Permission.REVIEW_DECIDE_BUDGET):
+        abort(403)
+    fiscal_years = sorted(
+        {fy for (fy,) in db.session.query(BudgetSubmission.fiscal_year).distinct()},
+        reverse=True,
+    )
+    # Default to the latest year so monthly columns don't mix fiscal years.
+    fiscal_year = request.args.get("fiscal_year", fiscal_years[0] if fiscal_years else "")
+    scope = request.args.get("scope", "submitted")
+    if scope not in SUMMARY_SCOPES:
+        scope = "submitted"
+    branch_id = request.args.get("branch_id", type=int)
+    filters = {
+        "fiscal_year": fiscal_year,
+        "scope": scope,
+        "branch_id": branch_id,
+        "activity": request.args.get("activity", "").strip()[:200],
+        "object": request.args.get("object", "").strip()[:200],
+    }
+
+    query = BudgetSubmission.query.options(
+        selectinload(BudgetSubmission.line_items).joinedload(BudgetLineItem.account),
+        joinedload(BudgetSubmission.branch),
+    )
+    if fiscal_year:
+        query = query.filter_by(fiscal_year=fiscal_year)
+    if branch_id:
+        query = query.filter_by(branch_id=branch_id)
+    states = SUMMARY_SCOPES[scope][1]
+    if states:
+        query = query.filter(BudgetSubmission.state.in_(states))
+    summary = build_summary(
+        query.order_by(BudgetSubmission.id).all(),
+        activity_query=filters["activity"],
+        object_query=filters["object"],
+    )
+    return summary, filters, fiscal_years
+
+
+@bp.get("/budgets/summary")
+@login_required
+def budgets_summary():
+    summary, filters, fiscal_years = _summary_request()
+    return render_template(
+        "budgets/summary.html",
+        summary=summary,
+        filters=filters,
+        fiscal_years=fiscal_years,
+        branches=Branch.query.order_by(Branch.name).all(),
+        scopes=SUMMARY_SCOPES,
+        known_activities=_known_activities(),
+        month_names=MONTH_NAMES,
+    )
+
+
+@bp.get("/budgets/summary.xlsx")
+@login_required
+def budgets_summary_export():
+    summary, filters, _ = _summary_request()
+    branch = db.session.get(Branch, filters["branch_id"]) if filters["branch_id"] else None
+    scope_label = branch.name if branch else "All branches"
+    fy_label = f"FY {filters['fiscal_year']}" if filters["fiscal_year"] else "All fiscal years"
+    described = [scope_label, fy_label, SUMMARY_SCOPES[filters["scope"]][0]]
+    if filters["activity"]:
+        described.append(f"Activity contains '{filters['activity']}'")
+    if filters["object"]:
+        described.append(f"Object matches '{filters['object']}'")
+    workbook = build_summary_workbook(
+        summary,
+        title="Department of Government Chemist - Budget Summary by Activity and Object",
+        filters=described,
+    )
+    record_audit(current_user, "BUDGET_SUMMARY_EXPORTED", "BudgetSubmission", None,
+                 after={k: v for k, v in filters.items() if v})
+    db.session.commit()
+    return send_file(
+        workbook,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"Budget summary {filters['fiscal_year'] or 'all years'} {_slug(scope_label)}.xlsx",
+    )
+
+
 @bp.route("/budgets/new", methods=["GET", "POST"])
 @login_required
 def budgets_new():
@@ -321,11 +479,7 @@ def budgets_detail(submission_id):
     accounts = []
     validation_errors = []
     if can_edit:
-        accounts = (
-            ChartOfAccount.query.filter_by(is_header=False)
-            .order_by(ChartOfAccount.obj, ChartOfAccount.s1, ChartOfAccount.s2, ChartOfAccount.s3)
-            .all()
-        )
+        accounts = _postable_accounts()
         if submission.line_items:
             validation_errors = services.validate_submission(submission)
             # validate_submission recomputes derived totals; don't persist from a GET.
@@ -352,6 +506,8 @@ def budgets_detail(submission_id):
         validation_errors=validation_errors,
         totals=totals,
         state_labels=BUDGET_STATE_LABELS,
+        known_activities=_known_activities() if can_edit else [],
+        form=_empty_line_item_form(),
     )
 
 
@@ -361,31 +517,18 @@ def budgets_add_line_item(submission_id):
     submission = _load_visible(submission_id)
     back = redirect(url_for("web.budgets_detail", submission_id=submission.id))
 
-    account_id = request.form.get("account_id", "")
-    account = db.session.get(ChartOfAccount, int(account_id)) if account_id.isdigit() else None
-    if account is None or account.is_header:
-        flash("Select a valid chart-of-account line.", "error")
-        return back
     try:
-        annual = _parse_amount(request.form.get("annual_amount", ""))
-        monthly = [_parse_amount(request.form.get(f"month_{m}", "")) for m in range(1, 13)]
+        account, activity, annual, monthly = _parse_line_item_form()
     except ValueError as err:
         flash(str(err), "error")
         return back
-    if annual is None:
-        flash("Enter the annual amount.", "error")
-        return back
-    if all(m is None for m in monthly):
-        monthly = _spread_evenly(annual)
-    else:
-        monthly = [m if m is not None else Decimal("0") for m in monthly]
-
     try:
         services.add_line_item(
             current_user, submission,
             account_id=account.id,
             annual_amount=annual,
-            monthly_amounts=[float(m) for m in monthly],
+            monthly_amounts=monthly,
+            activity=activity,
         )
     except BudgetError as err:
         _flash_budget_error(err)
@@ -394,6 +537,57 @@ def budgets_add_line_item(submission_id):
         f"Added {account.code} {account.description}. Add more lines, or press "
         "Submit for review when you're done.", "success",
     )
+    return back
+
+
+@bp.route("/budgets/<int:submission_id>/line-items/<int:item_id>/edit", methods=["GET", "POST"])
+@login_required
+def budgets_edit_line_item(submission_id, item_id):
+    submission = _load_visible(submission_id)
+    item = db.session.get(BudgetLineItem, item_id)
+    if item is None or item.submission_id != submission.id:
+        abort(404)
+    back = redirect(url_for("web.budgets_detail", submission_id=submission.id))
+    if not _can_edit(submission):
+        flash("This budget can only be changed while it is a draft or returned for revision.", "error")
+        return back
+
+    def render(form, status=200):
+        return render_template(
+            "budgets/edit_line_item.html",
+            submission=submission,
+            item=item,
+            accounts=_postable_accounts(),
+            known_activities=_known_activities(),
+            form=form,
+        ), status
+
+    if request.method == "GET":
+        monthly = list(item.monthly_amounts or [])
+        return render({
+            "account_id": item.account_id,
+            "activity": item.activity or "",
+            "annual_amount": _format_amount(item.annual_amount),
+            "months": [_format_amount(monthly[m]) if m < len(monthly) else "" for m in range(12)],
+        })
+
+    try:
+        account, activity, annual, monthly = _parse_line_item_form()
+        services.update_line_item(
+            current_user, submission, item,
+            account_id=account.id,
+            annual_amount=annual,
+            monthly_amounts=monthly,
+            activity=activity,
+        )
+    except (ValueError, BudgetError) as err:
+        db.session.rollback()
+        if isinstance(err, BudgetError):
+            _flash_budget_error(err)
+        else:
+            flash(str(err), "error")
+        return render(_submitted_line_item_form(), 400)
+    flash(f"Updated {account.code} {account.description}.", "success")
     return back
 
 

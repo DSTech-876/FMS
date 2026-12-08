@@ -1,6 +1,6 @@
 import pytest
 
-from fms.models import BudgetSubmission, Notification
+from fms.models import BudgetSubmission, ChartOfAccount, Notification
 from fms.web.budgets import _parse_amount
 
 from .test_web_auth import CSRF, post, web_login
@@ -247,3 +247,145 @@ def test_review_queue_respects_non_review_state_filter(web, users, account):
     assert b"Review queue (1)" in web.get("/budgets?state=submitted").data
     assert b"Review queue (0)" in web.get("/budgets?state=approved").data
     assert b"Review queue (0)" in web.get("/budgets?state=draft").data
+
+
+@pytest.fixture()
+def more_accounts(db, account):
+    header = ChartOfAccount(code="2.1.0.0", obj=2, s1=1, s2=0, s3=0,
+                            description="COMPENSATION OF EMPLOYEES", is_header=True)
+    travel = ChartOfAccount(code="2.2.1.1", obj=2, s1=2, s2=1, s3=1,
+                            description="Local travel", is_header=False)
+    db.session.add_all([header, travel])
+    db.session.commit()
+    return {"header": header, "travel": travel}
+
+
+def test_line_item_can_be_edited_in_draft_and_when_returned(web, users, account, more_accounts):
+    from fms.models import AuditLog
+
+    travel = more_accounts["travel"]
+    web_login(web, "branch_head_hrma")
+    submission = _create_draft(web, account)
+    post(web, f"/budgets/{submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1200", activity="  Forensic   analysis ")
+    item = submission.line_items[0]
+    assert item.activity == "Forensic analysis"
+    edit_url = f"/budgets/{submission.id}/line-items/{item.id}/edit"
+    assert edit_url.encode() in web.get(f"/budgets/{submission.id}").data
+    page = web.get(edit_url).data
+    assert b'value="1200.00"' in page and b'value="Forensic analysis"' in page
+
+    # Invalid input re-renders the form with what the user typed.
+    resp = post(web, edit_url, account_id=str(travel.id), annual_amount="abc", activity="Travel")
+    assert resp.status_code == 400 and b"not a valid amount" in resp.data and b'value="Travel"' in resp.data
+    assert item.account_id == account.id
+
+    resp = post(web, edit_url, account_id=str(travel.id), annual_amount="2,400", activity="Field work")
+    assert resp.status_code == 302
+    assert (item.account_id, item.activity, float(item.annual_amount)) == (travel.id, "Field work", 2400)
+    assert item.monthly_amounts == [200.0] * 12
+    assert AuditLog.query.filter_by(action="BUDGET_LINE_ITEM_UPDATED").count() == 1
+    # Header rows can't be selected.
+    post(web, edit_url, account_id=str(more_accounts["header"].id), annual_amount="1")
+    assert item.account_id == travel.id
+
+    post(web, f"/budgets/{submission.id}/submit")
+    assert submission.state == "submitted"
+    assert web.get(edit_url).status_code == 302
+    post(web, edit_url, account_id=str(travel.id), annual_amount="1")
+    assert float(item.annual_amount) == 2400
+    post(web, "/logout")
+
+    web_login(web, "director_finance")
+    post(web, f"/budgets/{submission.id}/decide", decision="return", comment="Too high")
+    post(web, "/logout")
+
+    web_login(web, "branch_head_hrma")
+    assert web.get(edit_url).status_code == 200
+    post(web, edit_url, account_id=str(travel.id), annual_amount="1800", activity="Field work",
+         month_1="200", spread_evenly="1")
+    assert float(item.annual_amount) == 1800 and item.monthly_amounts == [150.0] * 12
+    post(web, f"/budgets/{submission.id}/submit")
+    assert submission.state == "submitted"
+    post(web, "/logout")
+
+    # Other branches can't edit it.
+    web_login(web, "branch_head_anad")
+    assert web.get(edit_url).status_code == 403
+
+
+def test_account_picker_is_searchable(web, users, account):
+    web_login(web, "branch_head_hrma")
+    submission = _create_draft(web, account)
+    page = web.get(f"/budgets/{submission.id}").data
+    assert b'data-account-search="account_id"' in page and b"account-search.js" in page
+
+
+def _submitted_budget(web, username, lines):
+    web_login(web, username)
+    submission = _create_draft(web, None)
+    for account_id, amount, activity in lines:
+        post(web, f"/budgets/{submission.id}/line-items", account_id=str(account_id),
+             annual_amount=amount, activity=activity)
+    post(web, f"/budgets/{submission.id}/submit")
+    post(web, "/logout")
+    return submission
+
+
+def _summary_activities(page):
+    import re
+
+    return re.findall(r'scope="colgroup">([^<]+)</th>', page)
+
+
+def test_finance_summary_totals_by_activity_and_object_and_is_searchable(web, users, account, more_accounts):
+    travel = more_accounts["travel"]
+    _submitted_budget(web, "branch_head_hrma", [
+        (account.id, "1200", "Forensic analysis"), (travel.id, "600", "Forensic analysis"),
+    ])
+    _submitted_budget(web, "branch_head_anad", [
+        (account.id, "2400", "Forensic analysis"), (travel.id, "120", "Training"),
+    ])
+    web_login(web, "branch_head_hrma")
+    draft = _create_draft(web, account, period="monthly:1")
+    post(web, f"/budgets/{draft.id}/line-items", account_id=str(account.id),
+         annual_amount="99999", activity="Draft only")
+    post(web, "/logout")
+
+    assert web.get("/budgets/summary").status_code == 302  # login required
+    web_login(web, "viewer")
+    assert web.get("/budgets/summary").status_code == 403
+    assert b"/budgets/summary" not in web.get("/budgets").data
+    post(web, "/logout")
+
+    web_login(web, "director_finance")
+    assert b'href="/budgets/summary"' in web.get("/budgets").data
+    page = web.get("/budgets/summary").data.decode()
+    # Both branches' salaries under one activity, drafts excluded by default.
+    assert _summary_activities(page) == ["Forensic analysis", "Training"]
+    assert "3,600.00" in page and "Analytical &amp; Advisory, HRM&amp;A" in page
+    assert "COMPENSATION OF EMPLOYEES" in page and "4,320.00" in page
+
+    page = web.get("/budgets/summary?activity=train").data.decode()
+    assert _summary_activities(page) == ["Training"] and "120.00" in page
+
+    page = web.get("/budgets/summary?object=2.2").data.decode()
+    assert "Local travel" in page and "Salaries (monthly paid staff)" not in page and "720.00" in page
+    page = web.get("/budgets/summary?object=salaries&activity=forensic").data.decode()
+    assert "3,600.00" in page and "Local travel" not in page
+    assert "No budget line items match" in web.get("/budgets/summary?activity=nothing").data.decode()
+    assert "Draft only" in _summary_activities(web.get("/budgets/summary?scope=all").data.decode())
+
+    ws = _open_xlsx(web.get("/budgets/summary.xlsx?activity=forensic")).active
+    rows = [r for r in ws.iter_rows(min_row=5, values_only=True) if r[0]]
+    assert rows[0][:2] == ("Forensic analysis", "2.1.1.1") and rows[0][5] == 3600
+    assert rows[2][0] == "Total – Forensic analysis" and rows[2][5] == 4200
+    assert "Activity contains 'forensic'" in ws["A2"].value
+
+
+def test_object_code_search_matches_by_segment(app, account, more_accounts):
+    from fms.budgets.summary import _object_matches
+
+    assert _object_matches("2.1", account, "")
+    assert not _object_matches("2.1", more_accounts["travel"], "")
+    assert _object_matches("employees", account, "COMPENSATION OF EMPLOYEES")

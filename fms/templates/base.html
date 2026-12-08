@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#1d4ed8">
   <title>{% block title %}FMS{% endblock %} · Government Chemist FMS</title>
   <script src="{{ static_url('theme.js') }}"></script>
+  <script src="{{ static_url('account-search.js') }}" defer></script>
   <link rel="stylesheet" href="{{ static_url('fms.css') }}">
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/logo.png') }}">
 </head>
@@ -25,7 +26,8 @@
     <label for="nav-toggle" class="nav-toggle-label" aria-label="Toggle navigation">{{ icon('menu') }}</label>
     <nav id="primary-nav">
       <a class="nav-link{% if endpoint == 'web.dashboard' %} active{% endif %}" href="{{ url_for('web.dashboard') }}">{{ icon('home') }}Dashboard</a>
-      {% if can_view_budgets %}<a class="nav-link{% if endpoint.startswith('web.budgets') %} active{% endif %}" href="{{ url_for('web.budgets_list') }}">{{ icon('budget') }}Budgets</a>{% endif %}
+      {% if can_view_budgets %}<a class="nav-link{% if endpoint.startswith('web.budgets') and not endpoint.startswith('web.budgets_summary') %} active{% endif %}" href="{{ url_for('web.budgets_list') }}">{{ icon('budget') }}Budgets</a>{% endif %}
+      {% if can_view_budget_summary %}<a class="nav-link{% if endpoint.startswith('web.budgets_summary') %} active{% endif %}" href="{{ url_for('web.budgets_summary') }}">{{ icon('filter') }}Summary</a>{% endif %}
       {% if can_manage_branches %}<a class="nav-link{% if endpoint.startswith('web.admin_') and 'branch' in endpoint %} active{% endif %}" href="{{ url_for('web.admin_branches') }}">{{ icon('branch') }}Branches</a>{% endif %}
       {% if can_manage_users %}<a class="nav-link{% if endpoint.startswith('web.admin_') and 'user' in endpoint %} active{% endif %}" href="{{ url_for('web.admin_users') }}">{{ icon('users') }}Users</a>{% endif %}
       <div class="user-chip">

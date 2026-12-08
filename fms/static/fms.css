@@ -185,6 +185,14 @@ td.empty, td.muted { text-align: center; padding: 2.25rem 1rem; color: var(--mut
 .budget-lines tbody td:first-child { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; color: var(--muted); }
 .budget-lines tbody td:nth-child(2) { min-width: 220px; }
 .budget-lines tfoot th { border-top: 2px solid var(--border-strong); border-bottom: 0; background: var(--surface); color: var(--text); font-weight: 700; }
+.line-item-grid, .summary-filters .form-grid { align-items: start; }
+.form-grid > .account-picker { grid-column: 1 / -1; }
+.account-picker .account-search { margin-bottom: .4rem; }
+.account-picker select[size] { padding: .25rem; background-image: none; height: auto; }
+.account-picker select[size] option { padding: .3rem .45rem; border-radius: 6px; }
+.summary-sheet tr.group-head th { background: var(--primary-soft); color: var(--primary); font-size: .9rem; text-transform: none; letter-spacing: 0; position: static; }
+.summary-sheet tr.subtotal th { background: var(--surface); color: var(--text); font-weight: 650; border-bottom: 2px solid var(--border-strong); }
+.summary-sheet tbody td:nth-child(3), .summary-sheet tbody td:nth-child(4) { color: var(--muted); font-size: .8rem; }
 
 /* ---------- Badges ---------- */
 .badge {
