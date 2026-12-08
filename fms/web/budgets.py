@@ -23,7 +23,6 @@ from ..models.budget import BudgetState, PeriodType
 from ..rbac import Permission, user_has_permission
 from .routes import BUDGET_STATE_LABELS
 
-FISCAL_YEAR_RE = re.compile(r"^(\d{4})-(\d{4})$")
 REVIEW_STATES = (BudgetState.SUBMITTED.value, BudgetState.UNDER_REVIEW.value)
 EDITABLE_STATES = (BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value)
 STATE_BADGES = {
@@ -292,8 +291,7 @@ def budgets_new():
     period_index = int(index_raw) if index_raw.isdigit() else -1
     if period_index not in PERIOD_INDEX_RANGE.get(period_type, ()):
         errors.append("Select a valid budget period.")
-    match = FISCAL_YEAR_RE.match(form["fiscal_year"])
-    if not match or int(match.group(2)) != int(match.group(1)) + 1:
+    if not services.is_valid_fiscal_year(form["fiscal_year"]):
         errors.append("Fiscal year must look like 2027-2028.")
     if errors:
         for message in errors:
