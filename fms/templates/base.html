@@ -21,9 +21,9 @@
       <span class="theme-icon-dark">{{ icon('moon') }}</span><span class="theme-icon-light">{{ icon('sun') }}</span>
     </button>
     {% if current_user.is_authenticated %}
-    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-hidden="true">
+    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-controls="primary-nav">
     <label for="nav-toggle" class="nav-toggle-label" aria-label="Toggle navigation">{{ icon('menu') }}</label>
-    <nav>
+    <nav id="primary-nav">
       <a class="nav-link{% if endpoint == 'web.dashboard' %} active{% endif %}" href="{{ url_for('web.dashboard') }}">{{ icon('home') }}Dashboard</a>
       {% if can_view_budgets %}<a class="nav-link{% if endpoint.startswith('web.budgets') %} active{% endif %}" href="{{ url_for('web.budgets_list') }}">{{ icon('budget') }}Budgets</a>{% endif %}
       {% if can_manage_branches %}<a class="nav-link{% if endpoint.startswith('web.admin_') and 'branch' in endpoint %} active{% endif %}" href="{{ url_for('web.admin_branches') }}">{{ icon('branch') }}Branches</a>{% endif %}

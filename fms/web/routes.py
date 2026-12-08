@@ -151,7 +151,7 @@ def dashboard():
         recipient_id=current_user.id, read_at=None
     ).count()
     pending = (
-        User.query.filter_by(active=False).count()
+        User.query.filter_by(active=False, disabled_at=None).count()
         if user_has_permission(current_user, Permission.MANAGE_USERS) else 0
     )
     branch_count = (
@@ -338,7 +338,11 @@ def forgot_password():
     if user is not None and user.active:
         record_audit(None, "PASSWORD_RESET_REQUESTED", "User", user.id)
         delivered = False
-        if mail_enabled():
+        # This endpoint is unauthenticated, so the request's Host header is
+        # attacker-controlled. Only email a reset link when a trusted
+        # FMS_BASE_URL is configured; otherwise fall back to notifying an
+        # admin, who issues the link from the (authenticated) Users page.
+        if mail_enabled() and current_app.config["BASE_URL"]:
             minutes = current_app.config["PASSWORD_RESET_MAX_AGE"] // 60
             link = _external_url("web.reset_password", token=make_reset_token(user))
             delivered = send_mail(
@@ -406,9 +410,19 @@ def _user_snapshot(user: User) -> dict:
 def _is_last_active_admin(user: User) -> bool:
     if user.role != Role.ADMIN.value or not user.active:
         return False
-    return not User.query.filter(
-        User.role == Role.ADMIN.value, User.active.is_(True), User.id != user.id
-    ).count()
+    # Lock every active admin row (in a stable order, to avoid deadlocks
+    # between concurrent callers) before counting, so two concurrent
+    # edit/disable/delete requests can't both observe "another admin
+    # exists" and commit, leaving none. On SQLite, with_for_update() is a
+    # no-op (the dialect doesn't support row locks), which is fine since
+    # SQLite already serializes writers.
+    active_admins = (
+        User.query.filter(User.role == Role.ADMIN.value, User.active.is_(True))
+        .order_by(User.id)
+        .with_for_update()
+        .all()
+    )
+    return len(active_admins) <= 1
 
 
 def _release_branch_headships(user: User, keep_branch_id: int | None = None) -> list[str]:
@@ -446,6 +460,9 @@ def admin_users():
 @_manage_users_required
 def admin_activate_user(user_id):
     user = db.session.get(User, user_id) or abort(404)
+    if not user.is_pending:
+        flash("That account is not awaiting approval.", "error")
+        return redirect(url_for("web.admin_users"))
     role = request.form.get("role", "")
     branch_id = request.form.get("branch_id", "")
     if role not in ROLE_LABELS:
@@ -619,6 +636,9 @@ def admin_disable_user(user_id):
 
     user.active = False
     user.disabled_at = datetime.now(timezone.utc)
+    # Invalidate any outstanding session/remember cookie immediately, even if
+    # it never reconnects while the account is disabled.
+    user.session_generation += 1
     record_audit(
         current_user, "USER_DISABLED", "User", user.id,
         before={"active": True}, after={"active": False},
@@ -762,8 +782,8 @@ def admin_edit_branch(branch_id):
     head = None
     if head_id:
         head = db.session.get(User, int(head_id)) if head_id.isdigit() else None
-        if head is None:
-            errors.append("Select a valid branch head.")
+        if head is None or not head.active:
+            errors.append("Select a valid, active branch head.")
     if errors:
         for message in errors:
             flash(message, "error")
@@ -775,8 +795,12 @@ def admin_edit_branch(branch_id):
     branch.name = name
     branch.code = code
     branch.head_user_id = head.id if head else None
+    released = []
     if head is not None:
         head.branch_id = branch.id
+        # A user can only head one branch; clear any stale headship left
+        # over from a previous assignment so the two don't fall out of sync.
+        released = _release_branch_headships(head, keep_branch_id=branch.id)
     try:
         db.session.flush()
     except IntegrityError:
@@ -794,7 +818,10 @@ def admin_edit_branch(branch_id):
             related_entity_type="Branch", related_entity_id=branch.id,
         )
     db.session.commit()
-    flash(f"Updated branch '{branch.name}'.", "success")
+    message = f"Updated branch '{branch.name}'."
+    if released:
+        message += f" No longer head of: {', '.join(released)}."
+    flash(message, "success")
     return redirect(url_for("web.admin_branches"))
 
 

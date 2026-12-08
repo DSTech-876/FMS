@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from flask import abort, current_app, flash, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
+from sqlalchemy.orm import joinedload, selectinload
 
 from . import bp
 from ..audit import record_audit
@@ -97,11 +98,11 @@ def _parse_amount(raw: str) -> Decimal | None:
         return None
     try:
         value = Decimal(raw)
+        if not value.is_finite():
+            raise ValueError(f"'{raw}' is not a valid amount.")
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except InvalidOperation:
         raise ValueError(f"'{raw}' is not a valid amount.")
-    if not value.is_finite():
-        raise ValueError(f"'{raw}' is not a valid amount.")
-    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _spread_evenly(annual: Decimal) -> list[Decimal]:
@@ -124,35 +125,41 @@ def _inject_budget_helpers():
 
 
 def _filtered_submissions():
-    """Budgets visible to the current user, narrowed by the list filters."""
+    """Budgets visible to the current user, narrowed by the list filters.
+    Also returns a review-queue query built from the same branch/fiscal-year
+    filters so the Director's queue and its count match what they selected."""
     view_all = user_has_permission(current_user, Permission.VIEW_ALL_BUDGETS)
     if not view_all and not user_has_permission(current_user, Permission.VIEW_OWN_BRANCH_BUDGETS):
         abort(403)
 
-    query = BudgetSubmission.query
+    base = BudgetSubmission.query
     if view_all:
         branch_id = request.args.get("branch_id", type=int)
         if branch_id:
-            query = query.filter_by(branch_id=branch_id)
+            base = base.filter_by(branch_id=branch_id)
     else:
-        query = query.filter_by(branch_id=current_user.branch_id)
+        base = base.filter_by(branch_id=current_user.branch_id)
+
+    fiscal_year = request.args.get("fiscal_year", "")
+    if fiscal_year:
+        base = base.filter_by(fiscal_year=fiscal_year)
 
     state = request.args.get("state", "")
+    query = base
     if state == "awaiting_review":
         query = query.filter(BudgetSubmission.state.in_(REVIEW_STATES))
     elif state in BUDGET_STATE_LABELS:
         query = query.filter_by(state=state)
 
-    fiscal_year = request.args.get("fiscal_year", "")
-    if fiscal_year:
-        query = query.filter_by(fiscal_year=fiscal_year)
-    return query, view_all
+    review_states = (state,) if state in REVIEW_STATES else REVIEW_STATES
+    review_queue_query = base.filter(BudgetSubmission.state.in_(review_states))
+    return query, view_all, review_queue_query
 
 
 @bp.get("/budgets")
 @login_required
 def budgets_list():
-    query, view_all = _filtered_submissions()
+    query, view_all, review_queue_query = _filtered_submissions()
     branches = Branch.query.order_by(Branch.name).all() if view_all else []
     visible = BudgetSubmission.query
     if not view_all:
@@ -167,9 +174,7 @@ def budgets_list():
     review_queue = []
     if can_review:
         review_queue = (
-            BudgetSubmission.query.filter(BudgetSubmission.state.in_(REVIEW_STATES))
-            .order_by(BudgetSubmission.updated_at)
-            .all()
+            review_queue_query.order_by(BudgetSubmission.updated_at).all()
         )
     return render_template(
         "budgets/list.html",
@@ -217,8 +222,15 @@ def _send_cash_flow(submissions, *, fiscal_year, title, filename, audit_entity_i
 @login_required
 def budgets_export():
     """Consolidated cash flow of every budget matching the list filters."""
-    query, _ = _filtered_submissions()
-    submissions = query.order_by(BudgetSubmission.id).all()
+    query, _, _ = _filtered_submissions()
+    submissions = (
+        query.options(
+            selectinload(BudgetSubmission.line_items).joinedload(BudgetLineItem.account),
+            joinedload(BudgetSubmission.branch),
+        )
+        .order_by(BudgetSubmission.id)
+        .all()
+    )
     back = redirect(url_for("web.budgets_list", **request.args))
     if not submissions:
         flash("No budget submissions match the filters, so there is nothing to export.", "warning")

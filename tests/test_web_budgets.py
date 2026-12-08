@@ -1,6 +1,7 @@
 import pytest
 
 from fms.models import BudgetSubmission, Notification
+from fms.web.budgets import _parse_amount
 
 from .test_web_auth import CSRF, post, web_login
 
@@ -10,6 +11,14 @@ def web(client):
     with client.session_transaction() as sess:
         sess["_csrf_token"] = CSRF
     return client
+
+
+def test_parse_amount_rejects_oversized_value_without_crashing(app):
+    # Decimal("1e1000000") is finite but too large for quantize(), which
+    # must be handled as a validation error (not an uncaught 500).
+    with app.app_context():
+        with pytest.raises(ValueError, match="not a valid amount"):
+            _parse_amount("1e1000000")
 
 
 def _create_draft(web, account, period="yearly:0"):
@@ -52,6 +61,29 @@ def test_branch_head_prepares_and_submits_budget_then_finance_approves(web, user
     post(web, f"/budgets/{submission.id}/decide", decision="approve", comment="OK")
     assert submission.state == "approved"
     assert [d.to_state for d in submission.decisions] == ["submitted", "approved"]
+
+
+def test_review_queue_respects_branch_and_fiscal_year_filters(web, users, account, branches):
+    web_login(web, "branch_head_hrma")
+    hrma_submission = _create_draft(web, account)
+    post(web, f"/budgets/{hrma_submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1200")
+    post(web, f"/budgets/{hrma_submission.id}/submit")
+    post(web, "/logout")
+
+    web_login(web, "branch_head_anad")
+    anad_submission = _create_draft(web, account)
+    post(web, f"/budgets/{anad_submission.id}/line-items", account_id=str(account.id),
+         annual_amount="1200")
+    post(web, f"/budgets/{anad_submission.id}/submit")
+    post(web, "/logout")
+
+    web_login(web, "director_finance")
+    # Unfiltered: both branches' submitted budgets are in the queue.
+    assert b"Review queue (2)" in web.get("/budgets").data
+    # Filtering by branch must narrow the review queue too, not just the list.
+    resp = web.get(f"/budgets?branch_id={branches['hrma'].id}")
+    assert b"Review queue (1)" in resp.data
 
 
 def test_mismatched_months_block_submit_and_line_can_be_removed(web, users, account):

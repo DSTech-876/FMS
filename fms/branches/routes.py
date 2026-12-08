@@ -32,13 +32,25 @@ def assign_head(branch_id):
     data = request.get_json(silent=True) or {}
     new_head_id = data.get("user_id")
     new_head = db.session.get(User, new_head_id) if new_head_id else None
-    if new_head_id and new_head is None:
-        return jsonify(error="user not found"), 404
+    if new_head_id and (new_head is None or not new_head.active):
+        return jsonify(error="user not found or not active"), 404
 
     before_head_id = branch.head_user_id
     branch.head_user_id = new_head_id
+    released = []
     if new_head is not None:
         new_head.branch_id = branch.id
+        # A user can only head one branch; clear any stale headship left
+        # over from a previous assignment so the two don't fall out of sync.
+        for other in Branch.query.filter(
+            Branch.head_user_id == new_head.id, Branch.id != branch.id
+        ).all():
+            other.head_user_id = None
+            record_audit(
+                current_user, "BRANCH_HEAD_ASSIGNED", "Branch", other.id,
+                before={"head_user_id": new_head.id}, after={"head_user_id": None},
+            )
+            released.append(other.name)
 
     record_audit(
         current_user, "BRANCH_HEAD_ASSIGNED", "Branch", branch.id,

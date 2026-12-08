@@ -5,6 +5,8 @@ audit logging, and notifications stay consistent and transactional.
 """
 from __future__ import annotations
 
+import re
+
 from flask import current_app
 
 from ..extensions import db
@@ -31,6 +33,9 @@ class BudgetError(Exception):
         self.errors = errors or []
 
 
+FISCAL_YEAR_RE = re.compile(r"^(\d{4})-(\d{4})$")
+
+
 def _is_branch_authority(user, branch_id: int) -> bool:
     """True if `user` may create/edit/submit budgets for `branch_id`."""
     if user.role in (Role.BRANCH_HEAD.value, Role.DIRECTOR_HRMA.value) and user.branch_id == branch_id:
@@ -43,6 +48,8 @@ def create_submission(user, branch_id: int, period_type: str, fiscal_year: str, 
         raise BudgetError("Not permitted to create budgets.", status_code=403)
     if not _is_branch_authority(user, branch_id):
         raise BudgetError("Cannot create a budget for another branch.", status_code=403)
+    if not fiscal_year or not FISCAL_YEAR_RE.match(fiscal_year):
+        raise BudgetError("Fiscal year must look like '2024-2025'.", status_code=400)
 
     duplicate = (
         BudgetSubmission.query.filter_by(

@@ -91,8 +91,15 @@ def role_has_permission(role: str, permission: Permission) -> bool:
 
 
 # Whoever is assigned as a branch's head (Branch.head_user_id) may prepare and
-# submit that branch's budgets, whatever their role.
-BRANCH_HEAD_PERMISSIONS = frozenset(ROLE_PERMISSIONS[Role.BRANCH_HEAD])
+# submit that branch's budgets, whatever their role. This must stay limited
+# to budget create/edit/submit rights: it must NOT include audit-log or other
+# permissions also granted to the BRANCH_HEAD role, or assigning someone (e.g.
+# a viewer) as a branch head would silently grant those extra privileges too.
+BRANCH_HEAD_PERMISSIONS = frozenset({
+    Permission.VIEW_OWN_BRANCH_BUDGETS,
+    Permission.CREATE_EDIT_OWN_BUDGET,
+    Permission.SUBMIT_OWN_BUDGET,
+})
 
 
 def is_assigned_branch_head(user, branch_id: int | None = None) -> bool:

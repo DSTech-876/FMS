@@ -62,7 +62,7 @@
           </form>
         </details>
         <form method="post" action="{{ url_for('web.admin_delete_branch', branch_id=b.id) }}" class="inline"
-              onsubmit="return confirm('Delete branch {{ b.name }}? This cannot be undone.');">
+              onsubmit="return confirm('Delete this branch? This cannot be undone.');">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="small danger">Delete</button>
         </form>

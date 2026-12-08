@@ -92,6 +92,7 @@ def test_signup_creates_inactive_account_and_notifies_admins(web, users, branche
     ({"username": "viewer"}, b"already taken"),
     ({"email": "VIEWER@example.gov"}, b"already exists"),
     ({"username": "a b"}, b"Username must be"),
+    ({"password": "!!!!!!!!!!", "confirm_password": "!!!!!!!!!!"}, b"mix letters"),
 ])
 def test_signup_validation(web, users, overrides, message):
     data = {"username": "someone", "email": "someone@example.gov",
@@ -134,6 +135,23 @@ def test_admin_rejects_pending_account(web, db, users):
     post(web, f"/admin/users/{pending.id}/reject")
     assert db.session.get(User, pending.id) is None
     assert AuditLog.query.filter_by(action="USER_REJECTED", entity_id=pending.id).count() == 1
+
+
+def test_activate_endpoint_rejects_non_pending_accounts(web, db, users):
+    # /activate must only ever apply to accounts awaiting approval, or it
+    # could be used to bypass admin_edit_user's last-admin/self-role guards.
+    web_login(web, "admin")
+    active_user = users["viewer"]
+    resp = post(web, f"/admin/users/{active_user.id}/activate", role="admin")
+    assert resp.status_code == 302
+    assert db.session.get(User, active_user.id).role == "viewer"
+    assert AuditLog.query.filter_by(action="USER_ACTIVATED", entity_id=active_user.id).count() == 0
+
+    post(web, f"/admin/users/{active_user.id}/disable")
+    resp = post(web, f"/admin/users/{active_user.id}/activate", role="admin")
+    assert resp.status_code == 302
+    disabled = db.session.get(User, active_user.id)
+    assert not disabled.active and disabled.role == "viewer"
 
 
 def test_non_admin_cannot_manage_users(web, db, users):
@@ -218,6 +236,12 @@ def test_admin_disables_and_reenables_user(web, db, users, branches):
     user = db.session.get(User, target.id)
     assert user.active and user.disabled_at is None
     assert AuditLog.query.filter_by(action="USER_ENABLED", entity_id=target.id).count() == 1
+    # The pre-disable session cookie must stay dead even after re-enabling:
+    # the session generation bumped on disable never rolls back.
+    switch()
+    assert other.get("/dashboard").status_code == 302
+    assert web_login(other, "branch_head_anad").status_code == 302
+    assert other.get("/dashboard").status_code == 200
 
 
 def test_admin_cannot_disable_or_delete_self(web, db, users):

@@ -49,7 +49,9 @@ def password_problems(password: str, confirm: str) -> list[str]:
     min_len = current_app.config["PASSWORD_MIN_LENGTH"]
     if len(password) < min_len:
         problems.append(f"Password must be at least {min_len} characters.")
-    if password.isalpha() or password.isdigit():
+    has_letter = any(c.isalpha() for c in password)
+    has_digit_or_symbol = any(not c.isalpha() for c in password)
+    if not (has_letter and has_digit_or_symbol):
         problems.append("Password must mix letters with numbers or symbols.")
     if password != confirm:
         problems.append("Passwords do not match.")
