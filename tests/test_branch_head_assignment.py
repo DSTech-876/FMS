@@ -59,3 +59,18 @@ def test_assign_head_clears_stale_headship_on_other_branch(client, users, branch
     db.session.expire_all()
     assert db.session.get(type(branches["anad"]), branches["anad"].id).head_user_id is None
     assert db.session.get(type(branches["hrma"]), branches["hrma"].id).head_user_id == user.id
+
+
+def test_web_branch_edit_with_duplicate_name_and_head_shows_error(client, users, branches, db):
+    from .test_web_auth import CSRF, post, web_login
+
+    with client.session_transaction() as sess:
+        sess["_csrf_token"] = CSRF
+    web_login(client, "admin")
+    resp = post(
+        client, f"/admin/branches/{branches['anad'].id}/edit",
+        name=branches["hrma"].name, code="ANAD",
+        head_user_id=str(users["branch_head_anad"].id),
+    )
+    assert resp.status_code == 302
+    assert b"already exists" in client.get("/admin/branches").data

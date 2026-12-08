@@ -151,8 +151,7 @@ def _filtered_submissions():
     elif state in BUDGET_STATE_LABELS:
         query = query.filter_by(state=state)
 
-    review_states = (state,) if state in REVIEW_STATES else REVIEW_STATES
-    review_queue_query = base.filter(BudgetSubmission.state.in_(review_states))
+    review_queue_query = query.filter(BudgetSubmission.state.in_(REVIEW_STATES))
     return query, view_all, review_queue_query
 
 

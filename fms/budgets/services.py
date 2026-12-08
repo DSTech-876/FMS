@@ -48,7 +48,8 @@ def create_submission(user, branch_id: int, period_type: str, fiscal_year: str, 
         raise BudgetError("Not permitted to create budgets.", status_code=403)
     if not _is_branch_authority(user, branch_id):
         raise BudgetError("Cannot create a budget for another branch.", status_code=403)
-    if not fiscal_year or not FISCAL_YEAR_RE.match(fiscal_year):
+    match = FISCAL_YEAR_RE.match(fiscal_year) if isinstance(fiscal_year, str) else None
+    if not match or int(match.group(2)) != int(match.group(1)) + 1:
         raise BudgetError("Fiscal year must look like '2024-2025'.", status_code=400)
 
     duplicate = (

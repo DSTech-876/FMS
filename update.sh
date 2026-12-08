@@ -43,18 +43,22 @@ main() {
   exec 9>".update.lock"
   flock 9
 
-  echo "==> Fetching latest changes from ${remote}/${branch}"
-  if ! git fetch --quiet "${remote}" "${branch}"; then
-    echo "!! Fetch failed (offline?); continuing with current checkout" >&2
-    return 0
-  fi
-
   local before_rev after_rev deployed_rev
   before_rev="$(git rev-parse HEAD)"
-  if ! git merge --ff-only --quiet "${remote}/${branch}"; then
-    echo "!! Cannot fast-forward to ${remote}/${branch}. The server checkout has" >&2
-    echo "!! local commits or modified files; inspect with 'git status'." >&2
-    return 1
+
+  echo "==> Fetching latest changes from ${remote}/${branch}"
+  if git fetch --quiet "${remote}" "${branch}"; then
+    if ! git merge --ff-only --quiet "${remote}/${branch}"; then
+      echo "!! Cannot fast-forward to ${remote}/${branch}. The server checkout has" >&2
+      echo "!! local commits or modified files; inspect with 'git status'." >&2
+      return 1
+    fi
+  else
+    # Don't return early: a previous run may have merged code but failed to
+    # install dependencies or migrate. Fall through so the check below
+    # either confirms HEAD was fully deployed or completes that deployment
+    # (failing, and so blocking startup, if it still can't).
+    echo "!! Fetch failed (offline?); deploying current checkout" >&2
   fi
   after_rev="$(git rev-parse HEAD)"
 
