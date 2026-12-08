@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, request, abort
 from flask_login import login_required, current_user
 
-from ..models import BudgetSubmission
+from ..models import BudgetLineItem, BudgetSubmission
 from ..rbac import Permission, user_has_permission
 from . import services
 from .services import BudgetError
@@ -31,6 +31,7 @@ def _serialize(submission: BudgetSubmission) -> dict:
                 "id": li.id,
                 "account_id": li.account_id,
                 "account_code": li.account.code,
+                "activity": li.activity,
                 "annual_amount": float(li.annual_amount),
                 "monthly_amounts": li.monthly_amounts,
                 "total_to_date": float(li.total_to_date),
@@ -107,8 +108,25 @@ def add_line_item(submission_id):
         account_id=data.get("account_id"),
         annual_amount=data.get("annual_amount", 0),
         monthly_amounts=data.get("monthly_amounts", []),
+        activity=data.get("activity"),
     )
     return jsonify(_serialize(submission)), 201
+
+
+@bp.put("/<int:submission_id>/line-items/<int:item_id>")
+@login_required
+def update_line_item(submission_id, item_id):
+    submission = BudgetSubmission.query.get_or_404(submission_id)
+    item = BudgetLineItem.query.get_or_404(item_id)
+    data = request.get_json(silent=True) or {}
+    services.update_line_item(
+        current_user, submission, item,
+        account_id=data.get("account_id", item.account_id),
+        annual_amount=data.get("annual_amount", item.annual_amount),
+        monthly_amounts=data.get("monthly_amounts", item.monthly_amounts),
+        activity=data.get("activity", item.activity),
+    )
+    return jsonify(_serialize(submission))
 
 
 @bp.post("/<int:submission_id>/submit")

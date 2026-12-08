@@ -253,3 +253,27 @@ def test_api_rejects_non_string_or_non_consecutive_fiscal_year(client, users, br
         },
     )
     assert resp.status_code == 400
+
+
+def test_api_updates_line_item_while_editable(client, users, branches, account, db):
+    login(client, "branch_head_hrma")
+    submission_id = client.post("/api/budgets", json={
+        "branch_id": branches["hrma"].id, "period_type": "yearly",
+        "fiscal_year": "2027-2028", "period_index": 0,
+    }).get_json()["id"]
+    body = client.post(f"/api/budgets/{submission_id}/line-items", json={
+        "account_id": account.id, "annual_amount": 1200, "monthly_amounts": [100] * 12,
+        "activity": "Lab testing",
+    }).get_json()
+    item_id = body["line_items"][0]["id"]
+    assert body["line_items"][0]["activity"] == "Lab testing"
+    url = f"/api/budgets/{submission_id}/line-items/{item_id}"
+
+    assert client.put(url, json={"annual_amount": "lots"}).status_code == 400
+    updated = client.put(url, json={"annual_amount": 2400, "monthly_amounts": [200] * 12})
+    assert updated.status_code == 200
+    line = updated.get_json()["line_items"][0]
+    assert (line["annual_amount"], line["total_to_date"], line["activity"]) == (2400, 2400, "Lab testing")
+
+    client.post(f"/api/budgets/{submission_id}/submit")
+    assert client.put(url, json={"annual_amount": 1}).status_code == 409

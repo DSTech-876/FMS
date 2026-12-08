@@ -103,6 +103,9 @@ class BudgetLineItem(db.Model):
     account_id = db.Column(
         db.Integer, db.ForeignKey("chart_of_accounts.id"), nullable=False
     )
+    # The programme activity the spending supports (free text, e.g.
+    # "Forensic analysis"); used to group the finance summary sheet.
+    activity = db.Column(db.String(120), nullable=True, index=True)
     annual_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0)
     # Twelve monthly figures stored as a JSON array of floats/decimals.
     monthly_amounts = db.Column(db.JSON, nullable=False, default=list)

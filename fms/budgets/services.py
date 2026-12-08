@@ -5,8 +5,10 @@ audit logging, and notifications stay consistent and transactional.
 """
 from __future__ import annotations
 
+import math
 import re
 from datetime import MAXYEAR, MINYEAR
+from decimal import Decimal
 
 from flask import current_app
 
@@ -99,7 +101,25 @@ def create_submission(user, branch_id: int, period_type: str, fiscal_year: str, 
     return submission
 
 
-def add_line_item(user, submission: BudgetSubmission, account_id: int, annual_amount, monthly_amounts) -> BudgetLineItem:
+ACTIVITY_MAX_LENGTH = 120
+
+
+def normalize_activity(activity) -> str | None:
+    """Collapse whitespace so 'Forensic  analysis ' and 'Forensic analysis'
+    group together on the summary sheet; blank means no activity."""
+    if activity is None:
+        return None
+    if not isinstance(activity, str):
+        raise BudgetError("Activity must be text.", status_code=400)
+    activity = " ".join(activity.split())
+    if len(activity) > ACTIVITY_MAX_LENGTH:
+        raise BudgetError(
+            f"Activity must be at most {ACTIVITY_MAX_LENGTH} characters.", status_code=400
+        )
+    return activity or None
+
+
+def _check_line_items_editable(user, submission: BudgetSubmission) -> None:
     if not user_has_permission(user, Permission.CREATE_EDIT_OWN_BUDGET):
         raise BudgetError("Not permitted to edit budgets.", status_code=403)
     if not _is_branch_authority(user, submission.branch_id):
@@ -107,9 +127,49 @@ def add_line_item(user, submission: BudgetSubmission, account_id: int, annual_am
     if submission.state not in (BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value):
         raise BudgetError("Submission is not editable in its current state.", status_code=409)
 
+
+def _postable_account(account_id):
+    from ..models import ChartOfAccount
+
+    account = db.session.get(ChartOfAccount, account_id) if isinstance(account_id, int) else None
+    if account is None or account.is_header:
+        raise BudgetError("Select a valid chart-of-account line.", status_code=400)
+    return account
+
+
+def _is_amount(value) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return False
+    return math.isfinite(value)
+
+
+def _check_amounts(annual_amount, monthly_amounts) -> None:
+    if not _is_amount(annual_amount):
+        raise BudgetError("Annual amount must be a number.", status_code=400)
+    if not isinstance(monthly_amounts, (list, tuple)) or len(monthly_amounts) > 12:
+        raise BudgetError("Monthly amounts must be a list of up to 12 numbers.", status_code=400)
+    if not all(_is_amount(a) for a in monthly_amounts):
+        raise BudgetError("Monthly amounts must be numbers.", status_code=400)
+
+
+def _line_item_snapshot(item: BudgetLineItem) -> dict:
+    return {
+        "line_item_id": item.id,
+        "account_id": item.account_id,
+        "activity": item.activity,
+        "annual_amount": float(item.annual_amount),
+        "monthly_amounts": [float(a) for a in (item.monthly_amounts or [])],
+    }
+
+
+def add_line_item(user, submission: BudgetSubmission, account_id: int, annual_amount, monthly_amounts,
+                  activity: str | None = None) -> BudgetLineItem:
+    _check_line_items_editable(user, submission)
+
     item = BudgetLineItem(
         submission_id=submission.id,
         account_id=account_id,
+        activity=normalize_activity(activity),
         annual_amount=annual_amount,
         monthly_amounts=list(monthly_amounts or []),
     )
@@ -119,15 +179,37 @@ def add_line_item(user, submission: BudgetSubmission, account_id: int, annual_am
     return item
 
 
-def remove_line_item(user, submission: BudgetSubmission, item: BudgetLineItem) -> None:
-    if not user_has_permission(user, Permission.CREATE_EDIT_OWN_BUDGET):
-        raise BudgetError("Not permitted to edit budgets.", status_code=403)
-    if not _is_branch_authority(user, submission.branch_id):
-        raise BudgetError("Cannot edit a budget for another branch.", status_code=403)
+def update_line_item(user, submission: BudgetSubmission, item: BudgetLineItem, account_id: int,
+                     annual_amount, monthly_amounts, activity: str | None = None) -> BudgetLineItem:
+    """Edit a line item while its submission is a draft or returned for revision."""
+    _check_line_items_editable(user, submission)
     if item.submission_id != submission.id:
         raise BudgetError("Line item not found.", status_code=404)
-    if submission.state not in (BudgetState.DRAFT.value, BudgetState.RETURNED_FOR_REVISION.value):
-        raise BudgetError("Submission is not editable in its current state.", status_code=409)
+    account = _postable_account(account_id)
+    activity = normalize_activity(activity)
+    _check_amounts(annual_amount, monthly_amounts)
+
+    before = _line_item_snapshot(item)
+    item.account = account
+    item.activity = activity
+    item.annual_amount = annual_amount
+    item.monthly_amounts = list(monthly_amounts or [])
+    item.recompute()
+    db.session.flush()
+    after = _line_item_snapshot(item)
+    if after != before:
+        record_audit(
+            user, "BUDGET_LINE_ITEM_UPDATED", "BudgetSubmission", submission.id,
+            before=before, after=after,
+        )
+    db.session.commit()
+    return item
+
+
+def remove_line_item(user, submission: BudgetSubmission, item: BudgetLineItem) -> None:
+    _check_line_items_editable(user, submission)
+    if item.submission_id != submission.id:
+        raise BudgetError("Line item not found.", status_code=404)
 
     record_audit(
         user, "BUDGET_LINE_ITEM_REMOVED", "BudgetSubmission", submission.id,

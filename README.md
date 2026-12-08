@@ -25,7 +25,10 @@ still get the JSON service summary).
 | `/budgets` | Budget list. Branch Heads / Director HRM&A see their branch's budgets; the Director, Finance & Accounts sees a **review queue** of submitted budgets from every branch; read-only roles see all |
 | `/budgets/new` | Branch users start a monthly, quarterly or yearly budget for their own branch |
 | `/admin/branches` | Admins assign each branch's head. **Whoever is assigned as head can prepare and submit that branch's budgets**, whatever their role; the rights move with the assignment |
-| `/budgets/<id>` | Add/remove line items (blank months spread the annual amount evenly), submit for review; the Director, Finance & Accounts marks it under review and approves, denies or returns it with a comment |
+| `/budgets/<id>` | Add, edit or remove line items while the budget is a draft or returned for revision (blank months spread the annual amount evenly), submit for review; the Director, Finance & Accounts marks it under review and approves, denies or returns it with a comment. The chart-of-account picker has a search box (code or description words), and each line item can be tagged with an **activity** |
+| `/budgets/<id>/line-items/<item_id>/edit` | Change a line item's account, activity, annual amount or monthly figures (audited as `BUDGET_LINE_ITEM_UPDATED`) |
+| `/budgets/summary` | Director, Finance & Accounts only: **summary sheet** totalling line items from every branch by activity and object (chart-of-account line), with activity subtotals and totals by object class. Search by activity and by object (code such as `2.1` or words such as `salaries`), and filter by fiscal year, branch and status (drafts excluded by default) |
+| `/budgets/summary.xlsx` | Download the filtered summary sheet as Excel (audited as `BUDGET_SUMMARY_EXPORTED`) |
 | `/budgets/<id>/export.xlsx` | Download one budget as an Excel workbook in the `Cash flow.xlsx` layout |
 | `/budgets/export.xlsx` | Download every budget matching the list filters (branch, fiscal year, status) consolidated into one `Cash flow.xlsx`-layout workbook; the filters must resolve to a single fiscal year |
 
@@ -201,7 +204,8 @@ flask db upgrade
 | `/api/branches/<id>/head` | POST | Reassign branch head (admin; audited) |
 | `/api/budgets` | GET/POST | List/create budget submissions |
 | `/api/budgets/<id>` | GET | View a submission |
-| `/api/budgets/<id>/line-items` | POST | Add a chart-of-account line item |
+| `/api/budgets/<id>/line-items` | POST | Add a chart-of-account line item (optional `activity`) |
+| `/api/budgets/<id>/line-items/<item_id>` | PUT | Edit a line item (`account_id`, `activity`, `annual_amount`, `monthly_amounts`) while Draft/Returned |
 | `/api/budgets/<id>/submit` | POST | Draft/Returned → Submitted |
 | `/api/budgets/<id>/start-review` | POST | Submitted → Under Review |
 | `/api/budgets/<id>/decide` | POST | Approve/Deny/Return (comment required for Deny/Return) |

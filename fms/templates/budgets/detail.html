@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
+{% from "budgets/_line_item_form.html" import line_item_form %}
 {% block title %}Budget #{{ submission.id }}{% endblock %}
 {% set months = range(1, 13) %}
 {% set month_names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"] %}
@@ -21,7 +22,7 @@
 {% if submission.state == 'returned_for_revision' and last_decision and last_decision.comment %}
 <div class="alert alert-warning" role="status"><div>
   <p><strong>Returned for revision by {{ last_decision.actor.username }}:</strong> {{ last_decision.comment }}</p>
-  {% if can_edit %}<p>Make the changes below, then press <strong>Resubmit for review</strong>.</p>{% endif %}
+  {% if can_edit %}<p>Edit or remove line items below (or add new ones), then press <strong>Resubmit for review</strong>.</p>{% endif %}
 </div></div>
 {% elif submission.state in ('submitted', 'under_review') and not can_review %}
 <div class="alert alert-info" role="status"><div>
@@ -104,33 +105,9 @@
 <section class="card" id="add-line">
   <h2>{{ icon('plus') }}Add a line item</h2>
   {% if accounts %}
-  <form method="post" action="{{ url_for('web.budgets_add_line_item', submission_id=submission.id) }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <div class="form-grid">
-      <div class="wide">
-        <label for="account_id">Chart-of-account line</label>
-        <select id="account_id" name="account_id" required>
-          <option value="">Select an account…</option>
-          {% for a in accounts %}<option value="{{ a.id }}">{{ a.code }} — {{ a.description }}</option>{% endfor %}
-        </select>
-      </div>
-      <div>
-        <label for="annual_amount">Annual amount</label>
-        <input id="annual_amount" name="annual_amount" inputmode="decimal" required placeholder="0.00">
-      </div>
-    </div>
-    <p class="hint">Monthly breakdown (must add up to the annual amount). Leave all months blank to spread the annual amount evenly.</p>
-    <div class="month-grid">
-      {% for m in months %}
-      <div>
-        <label for="month_{{ m }}">{{ month_names[m - 1] }}</label>
-        <input id="month_{{ m }}" name="month_{{ m }}" inputmode="decimal" placeholder="0.00">
-      </div>
-      {% endfor %}
-    </div>
-    <button type="submit" class="primary">{{ icon('plus') }}Add line item</button>
-    <p class="hint">Add as many lines as you need, then use <a href="#submit">Submit for review</a> at the top.</p>
-  </form>
+  {{ line_item_form(url_for('web.budgets_add_line_item', submission_id=submission.id), accounts, form,
+                    known_activities, icon('plus') ~ 'Add line item', month_names) }}
+  <p class="hint">Add as many lines as you need, then use <a href="#submit">Submit for review</a> at the top.</p>
   {% else %}
   <p class="muted">No chart-of-account lines are loaded. Ask an administrator to run the seed script.</p>
   {% endif %}
@@ -143,7 +120,7 @@
   <table class="budget-lines">
     <thead>
       <tr>
-        <th>Account</th><th>Description</th><th class="num">Annual</th>
+        <th>Account</th><th>Description</th><th>Activity</th><th class="num">Annual</th>
         {% for name in month_names %}<th class="num">{{ name }}</th>{% endfor %}
         <th class="num">Total</th><th class="num">Balance</th>
         {% if can_edit %}<th></th>{% endif %}
@@ -154,27 +131,30 @@
       <tr>
         <td>{{ li.account.code }}</td>
         <td>{{ li.account.description }}</td>
+        <td>{{ li.activity or "—" }}</td>
         <td class="num">{{ "{:,.2f}".format(li.annual_amount|float) }}</td>
         {% for m in range(12) %}<td class="num">{{ "{:,.2f}".format((li.monthly_amounts[m] if m < li.monthly_amounts|length else 0)|float) }}</td>{% endfor %}
         <td class="num">{{ "{:,.2f}".format(li.total_to_date|float) }}</td>
         <td class="num{% if li.balance|float < 0 %} neg{% endif %}">{{ "{:,.2f}".format(li.balance|float) }}</td>
         {% if can_edit %}
-        <td>
-          <form method="post" action="{{ url_for('web.budgets_remove_line_item', submission_id=submission.id, item_id=li.id) }}" class="inline">
+        <td><div class="row-actions">
+          <a class="button small" href="{{ url_for('web.budgets_edit_line_item', submission_id=submission.id, item_id=li.id) }}">Edit</a>
+          <form method="post" action="{{ url_for('web.budgets_remove_line_item', submission_id=submission.id, item_id=li.id) }}" class="inline"
+                onsubmit="return confirm('Remove {{ li.account.code }} from this budget?');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="small danger">Remove</button>
           </form>
-        </td>
+        </div></td>
         {% endif %}
       </tr>
     {% else %}
-      <tr><td colspan="{{ 18 if can_edit else 17 }}" class="muted">No line items yet.</td></tr>
+      <tr><td colspan="{{ 19 if can_edit else 18 }}" class="muted">No line items yet.</td></tr>
     {% endfor %}
     </tbody>
     {% if submission.line_items %}
     <tfoot>
       <tr>
-        <th colspan="2">Total</th>
+        <th colspan="3">Total</th>
         <th class="num">{{ "{:,.2f}".format(totals.annual) }}</th>
         {% for v in totals.monthly %}<th class="num">{{ "{:,.2f}".format(v) }}</th>{% endfor %}
         <th class="num">{{ "{:,.2f}".format(totals.to_date) }}</th>
