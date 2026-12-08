@@ -240,7 +240,7 @@ def test_submission_blocked_when_negative_balance(client, users, branches, accou
     assert "negative" in errors or "reconcile" in errors
 
 
-@pytest.mark.parametrize("fiscal_year", [2027, "2027-2025"])
+@pytest.mark.parametrize("fiscal_year", [2027, "2027-2025", "0000-0001"])
 def test_api_rejects_non_string_or_non_consecutive_fiscal_year(client, users, branches, fiscal_year):
     login(client, "branch_head_hrma")
     resp = client.post(

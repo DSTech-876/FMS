@@ -6,6 +6,7 @@ audit logging, and notifications stay consistent and transactional.
 from __future__ import annotations
 
 import re
+from datetime import MAXYEAR, MINYEAR
 
 from flask import current_app
 
@@ -36,6 +37,16 @@ class BudgetError(Exception):
 FISCAL_YEAR_RE = re.compile(r"^(\d{4})-(\d{4})$")
 
 
+def is_valid_fiscal_year(fiscal_year) -> bool:
+    """True for consecutive 'YYYY-YYYY' years that the cash-flow exporter can render
+    (both years must be valid datetime years)."""
+    match = FISCAL_YEAR_RE.match(fiscal_year) if isinstance(fiscal_year, str) else None
+    if not match:
+        return False
+    start_year = int(match.group(1))
+    return int(match.group(2)) == start_year + 1 and MINYEAR <= start_year < MAXYEAR
+
+
 def _is_branch_authority(user, branch_id: int) -> bool:
     """True if `user` may create/edit/submit budgets for `branch_id`."""
     if user.role in (Role.BRANCH_HEAD.value, Role.DIRECTOR_HRMA.value) and user.branch_id == branch_id:
@@ -48,8 +59,7 @@ def create_submission(user, branch_id: int, period_type: str, fiscal_year: str, 
         raise BudgetError("Not permitted to create budgets.", status_code=403)
     if not _is_branch_authority(user, branch_id):
         raise BudgetError("Cannot create a budget for another branch.", status_code=403)
-    match = FISCAL_YEAR_RE.match(fiscal_year) if isinstance(fiscal_year, str) else None
-    if not match or int(match.group(2)) != int(match.group(1)) + 1:
+    if not is_valid_fiscal_year(fiscal_year):
         raise BudgetError("Fiscal year must look like '2024-2025'.", status_code=400)
 
     duplicate = (
