@@ -33,7 +33,9 @@ reporting exports — see "Phased milestones" below.
 5. Chart-of-account records are seeded from the supplied `Cash flow.xlsx`
    structure: a code built from four workbook segments (`Obj.S1.S2.S3` rendered as `ObjS1.S2.S3`, e.g. `21.1.5`), a description, and header rows
    (`S1=S2=S3=0`) that represent category subtotals (e.g. "COMPENSATION OF
-   EMPLOYEES").
+   EMPLOYEES"). The summary sheet's object-code search matches whole segments
+   of this rendered code: `21` or `21.1` match `21.1.5` as prefixes, whereas
+   the old `2.1` form matches nothing.
 6. Budget periods are one of `MONTHLY`, `QUARTERLY`, `YEARLY`, identified by
    `(period_type, fiscal_year, period_index)`.
 7. "Amendment" of an approved budget is modeled as a new linked submission
