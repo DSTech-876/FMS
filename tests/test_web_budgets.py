@@ -138,7 +138,7 @@ def test_budget_exports_in_cash_flow_layout(web, users, account):
     wb = _open_xlsx(web.get(f"/budgets/{submission.id}/export.xlsx"))
     ws = wb.active
     assert ws.title == "Sheet1" and wb.sheetnames == ["Sheet1"]
-    # Same rows/formulas as Cash flow.xlsx; account 2.1.1.1 lives on row 6.
+    # Same rows/formulas as Cash flow.xlsx; account 21.1.1 lives on row 6.
     assert (ws["E6"].value, ws["S6"].value, ws["T6"].value) == (
         "Salaries ( monthly paid staff)", "=SUM(G6:R6)", "=+F6-S6")
     assert ws["F6"].value == 1200 and [ws.cell(6, c).value for c in range(7, 19)] == [100] * 12
@@ -251,9 +251,9 @@ def test_review_queue_respects_non_review_state_filter(web, users, account):
 
 @pytest.fixture()
 def more_accounts(db, account):
-    header = ChartOfAccount(code="2.1.0.0", obj=2, s1=1, s2=0, s3=0,
+    header = ChartOfAccount(code="21.0.0", obj=2, s1=1, s2=0, s3=0,
                             description="COMPENSATION OF EMPLOYEES", is_header=True)
-    travel = ChartOfAccount(code="2.2.1.1", obj=2, s1=2, s2=1, s3=1,
+    travel = ChartOfAccount(code="22.1.1", obj=2, s1=2, s2=1, s3=1,
                             description="Local travel", is_header=False)
     db.session.add_all([header, travel])
     db.session.commit()
@@ -369,7 +369,7 @@ def test_finance_summary_totals_by_activity_and_object_and_is_searchable(web, us
     page = web.get("/budgets/summary?activity=train").data.decode()
     assert _summary_activities(page) == ["Training"] and "120.00" in page
 
-    page = web.get("/budgets/summary?object=2.2").data.decode()
+    page = web.get("/budgets/summary?object=22").data.decode()
     assert "Local travel" in page and "Salaries (monthly paid staff)" not in page and "720.00" in page
     page = web.get("/budgets/summary?object=salaries&activity=forensic").data.decode()
     assert "3,600.00" in page and "Local travel" not in page
@@ -378,7 +378,7 @@ def test_finance_summary_totals_by_activity_and_object_and_is_searchable(web, us
 
     ws = _open_xlsx(web.get("/budgets/summary.xlsx?activity=forensic")).active
     rows = [r for r in ws.iter_rows(min_row=5, values_only=True) if r[0]]
-    assert rows[0][:2] == ("Forensic analysis", "2.1.1.1") and rows[0][5] == 3600
+    assert rows[0][:2] == ("Forensic analysis", "21.1.1") and rows[0][5] == 3600
     assert rows[2][0] == "Total – Forensic analysis" and rows[2][5] == 4200
     assert "Activity contains 'forensic'" in ws["A2"].value
 
@@ -386,8 +386,10 @@ def test_finance_summary_totals_by_activity_and_object_and_is_searchable(web, us
 def test_object_code_search_matches_by_segment(app, account, more_accounts):
     from fms.budgets.summary import _object_matches
 
-    assert _object_matches("2.1", account, "")
-    assert not _object_matches("2.1", more_accounts["travel"], "")
+    assert _object_matches("21", account, "")
+    assert _object_matches("21.1", account, "")
+    assert not _object_matches("21", more_accounts["travel"], "")
+    assert not _object_matches("2", account, "")
     assert _object_matches("employees", account, "COMPENSATION OF EMPLOYEES")
 
 
@@ -417,4 +419,4 @@ def test_summary_rejects_more_than_twelve_monthly_amounts(web, users, account, d
         resp = web.get(url)
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/budgets")
         page = web.get(resp.headers["Location"]).data.decode()
-        assert "has 13 monthly amounts for account 2.1.1.1" in page
+        assert "has 13 monthly amounts for account 21.1.1" in page

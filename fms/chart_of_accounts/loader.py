@@ -2,6 +2,7 @@
 
 The workbook encodes a 4-segment code per row: Obj, S1, S2, S3, plus a
 description. Header/subtotal rows have S1 == S2 == S3 == 0 (or blank).
+Codes are rendered as ``{Obj}{S1}.{S2}.{S3}`` (e.g. 2/1/1/5 -> ``21.1.5``).
 """
 from __future__ import annotations
 

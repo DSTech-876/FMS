@@ -14,7 +14,7 @@ from openpyxl.utils import get_column_letter
 
 from ..models import BudgetSubmission, ChartOfAccount
 
-CODE_QUERY_RE = re.compile(r"^\d+(\.\d+){0,3}$")
+CODE_QUERY_RE = re.compile(r"^\d+(\.\d+){0,2}$")
 NO_ACTIVITY = "No activity specified"
 MONTHS = 12
 MONTH_NAMES = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
@@ -80,7 +80,7 @@ class Summary:
 
 
 def _object_class_names() -> dict[tuple[int, int], str]:
-    """Category headers such as 2.1.0.0 'COMPENSATION OF EMPLOYEES', keyed by (obj, s1)."""
+    """Category headers such as 21.0.0 'COMPENSATION OF EMPLOYEES', keyed by (obj, s1)."""
     return {
         (a.obj, a.s1): a.description
         for a in ChartOfAccount.query.filter_by(is_header=True, s2=0, s3=0)
@@ -95,7 +95,7 @@ def _matches(needle: str, *haystacks: str) -> bool:
 
 
 def _object_matches(query: str, account: ChartOfAccount, object_class: str) -> bool:
-    """A code like '2.1' matches by segment prefix (2.1.x.x but not 2.2.1.1);
+    """A code like '21.1' matches by segment prefix (21.1.x but not 21.11.1);
     anything else searches the description and object class."""
     query = query.strip()
     if CODE_QUERY_RE.match(query):
@@ -160,7 +160,7 @@ def build_summary(submissions: list[BudgetSubmission], activity_query: str = "",
         a = row.account
         entry = classes.setdefault(
             (a.obj, a.s1),
-            ObjectClassTotal(code=f"{a.obj}.{a.s1}", name=row.object_class or "—", totals=Totals()),
+            ObjectClassTotal(code=f"{a.obj}{a.s1}", name=row.object_class or "—", totals=Totals()),
         )
         entry.totals.add(row.totals.annual, row.totals.monthly)
         grand.add(row.totals.annual, row.totals.monthly)

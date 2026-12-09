@@ -7,7 +7,7 @@
     <div class="account-picker">
       <label for="account_search">Chart-of-account line</label>
       <input type="search" id="account_search" class="account-search" autocomplete="off"
-             data-account-search="account_id" placeholder="Search by code or description, e.g. 2.1.1 or salaries"
+             data-account-search="account_id" placeholder="Search by code or description, e.g. 21.1 or salaries"
              aria-controls="account_id" aria-describedby="account_search_status">
       <select id="account_id" name="account_id" required size="8" aria-label="Chart-of-account line">
         {% for a in accounts %}<option value="{{ a.id }}" {% if form.account_id == a.id %}selected{% endif %}>{{ a.code }} — {{ a.description }}</option>{% endfor %}

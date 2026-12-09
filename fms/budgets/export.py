@@ -17,7 +17,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from ..models import BudgetSubmission
+from ..models import BudgetSubmission, ChartOfAccount
 
 HEADER_ROW = 4
 FIRST_DATA_ROW = 5
@@ -37,7 +37,7 @@ def _row_code(ws, row: int) -> str | None:
     if not isinstance(values[0], (int, float)):
         return None
     obj, s1, s2, s3 = (int(v or 0) for v in values)
-    return f"{obj}.{s1}.{s2}.{s3}"
+    return ChartOfAccount.build_code(obj, s1, s2, s3)
 
 
 def _aggregate(submissions: list[BudgetSubmission]) -> dict[str, dict]:
