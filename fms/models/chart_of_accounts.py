@@ -24,4 +24,5 @@ class ChartOfAccount(db.Model):
 
     @staticmethod
     def build_code(obj: int, s1: int, s2: int, s3: int) -> str:
-        return f"{obj}.{s1}.{s2}.{s3}"
+        # Object class and S1 are joined (2,1,1,5 -> "21.1.5").
+        return f"{obj}{s1}.{s2}.{s3}"

@@ -13,13 +13,13 @@ def test_loader_parses_header_and_leaf_rows():
     assert len(accounts) > 0
 
     codes = {a["code"]: a for a in accounts}
-    assert "2.1.0.0" in codes
-    assert codes["2.1.0.0"]["is_header"] is True
-    assert codes["2.1.0.0"]["description"] == "COMPENSATION OF EMPLOYEES"
+    assert "21.0.0" in codes
+    assert codes["21.0.0"]["is_header"] is True
+    assert codes["21.0.0"]["description"] == "COMPENSATION OF EMPLOYEES"
 
-    assert "2.1.1.1" in codes
-    assert codes["2.1.1.1"]["is_header"] is False
-    assert codes["2.1.1.1"]["description"].startswith("Salaries")
+    assert "21.1.1" in codes
+    assert codes["21.1.1"]["is_header"] is False
+    assert codes["21.1.1"]["description"].startswith("Salaries")
 
 
 @pytest.mark.skipif(not os.path.exists(WORKBOOK_PATH), reason="workbook not present")

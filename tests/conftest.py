@@ -34,7 +34,7 @@ def branches(db):
 @pytest.fixture()
 def account(db):
     acc = ChartOfAccount(
-        code="2.1.1.1", obj=2, s1=1, s2=1, s3=1,
+        code="21.1.1", obj=2, s1=1, s2=1, s3=1,
         description="Salaries (monthly paid staff)", is_header=False,
     )
     db.session.add(acc)

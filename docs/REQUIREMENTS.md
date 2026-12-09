@@ -31,7 +31,7 @@ reporting exports — see "Phased milestones" below.
    not approve/deny) budgets and the audit log — admins are kept out of the
    financial approval chain.
 5. Chart-of-account records are seeded from the supplied `Cash flow.xlsx`
-   structure: a 4-segment code (`Obj.S1.S2.S3`), a description, and header rows
+   structure: a code built from four workbook segments (`Obj.S1.S2.S3` rendered as `ObjS1.S2.S3`, e.g. `21.1.5`), a description, and header rows
    (`S1=S2=S3=0`) that represent category subtotals (e.g. "COMPENSATION OF
    EMPLOYEES").
 6. Budget periods are one of `MONTHLY`, `QUARTERLY`, `YEARLY`, identified by
