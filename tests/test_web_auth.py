@@ -372,6 +372,27 @@ def test_admin_can_add_view_edit_and_delete_branches(web, db, users, branches):
     assert AuditLog.query.filter_by(action="BRANCH_DELETED", entity_id=branch.id).count() == 1
 
 
+def test_admin_branches_page_handles_missing_budget_reference_migration(
+    web, db, users, branches
+):
+    from io import BytesIO
+    from fms.models import DepartmentBudgetReference
+
+    web_login(web, "admin")
+    DepartmentBudgetReference.__table__.drop(db.engine)
+
+    resp = web.get("/admin/branches")
+    assert resp.status_code == 200
+    assert b"HRM&amp;A" in resp.data
+    assert b"Yearly ceiling imports are unavailable" in resp.data
+    assert b'name="workbook"' in resp.data
+    assert b'required disabled' in resp.data
+
+    resp = post(web, "/admin/budgets/import", workbook=(BytesIO(b""), "budget.xlsx"))
+    assert resp.status_code == 302
+    assert b"latest migrations" in web.get(resp.location).data
+
+
 def test_admin_can_import_department_yearly_reference(web, db, users, branches):
     from io import BytesIO
     import openpyxl
