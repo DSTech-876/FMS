@@ -8,7 +8,7 @@ from flask import (
     abort, current_app, flash, redirect, render_template, request, url_for,
 )
 from flask_login import current_user, login_required, login_user, logout_user
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, inspect, or_, text
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -101,6 +101,17 @@ def _versioned_static_url(filename: str) -> str:
     except OSError:
         return url_for("static", filename=filename)
     return url_for("static", filename=filename, v=version)
+
+
+def _department_budget_schema_ready() -> bool:
+    inspector = inspect(db.engine)
+    return all(
+        inspector.has_table(table_name)
+        for table_name in (
+            "department_budget_references",
+            "department_budget_reference_lines",
+        )
+    )
 
 
 @bp.errorhandler(400)
@@ -735,12 +746,18 @@ def admin_delete_user(user_id):
 def admin_branches():
     branches = Branch.query.order_by(Branch.name).all()
     active_users = User.query.filter_by(active=True).order_by(User.username).all()
-    budget_references = DepartmentBudgetReference.query.order_by(
-        DepartmentBudgetReference.fiscal_year.desc()
-    ).all()
+    department_budget_schema_ready = _department_budget_schema_ready()
+    budget_references = (
+        DepartmentBudgetReference.query.order_by(
+            DepartmentBudgetReference.fiscal_year.desc()
+        ).all()
+        if department_budget_schema_ready
+        else []
+    )
     return render_template(
         "admin/branches.html", branches=branches, users=active_users,
         budget_references=budget_references,
+        department_budget_schema_ready=department_budget_schema_ready,
     )
 
 
@@ -783,6 +800,14 @@ def admin_create_branch():
 @bp.post("/admin/branches/import-workbook")
 @_manage_branches_required
 def admin_import_department_budget():
+    if not _department_budget_schema_ready():
+        flash(
+            "The database needs its latest migrations before yearly budget "
+            "ceilings can be imported. Run ./update.sh on the application server.",
+            "error",
+        )
+        return redirect(url_for("web.admin_branches"))
+
     uploaded = (
         request.files.get("workbook")
         or request.files.get("file")

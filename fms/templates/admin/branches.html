@@ -25,6 +25,9 @@
 <section class="card">
   <h2>Import yearly budget ceiling</h2>
   <p class="muted">Import the department's cash-flow workbook once per fiscal year. It becomes the account-by-account ceiling shared by every branch's yearly budget.</p>
+  {% if not department_budget_schema_ready %}
+  <p class="alert alert-error" role="alert">Yearly ceiling imports are unavailable until the database migrations are applied. Run <code>./update.sh</code> on the application server.</p>
+  {% endif %}
   {% if budget_references %}
   <div class="table-wrap">
     <table>
@@ -50,10 +53,10 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div>
       <label for="import-workbook">Excel workbook (.xlsx)</label>
-      <input id="import-workbook" name="workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+      <input id="import-workbook" name="workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required {% if not department_budget_schema_ready %}disabled{% endif %}>
       <span class="hint">Maximum 10 MB. A reference cannot be replaced after any branch submits a yearly budget for that fiscal year.</span>
     </div>
-    <button type="submit" class="primary">Import yearly budget ceiling</button>
+    <button type="submit" class="primary" {% if not department_budget_schema_ready %}disabled{% endif %}>Import yearly budget ceiling</button>
   </form>
 </section>
 
