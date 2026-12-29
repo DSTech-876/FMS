@@ -7,6 +7,9 @@ Codes are rendered as ``{Obj}{S1}.{S2}.{S3}`` (e.g. 2/1/1/5 -> ``21.1.5``).
 from __future__ import annotations
 
 from pathlib import Path
+from io import BytesIO
+import re
+from datetime import date
 
 from ..extensions import db
 from ..models import ChartOfAccount
@@ -66,4 +69,133 @@ def seed_chart_of_accounts(path: str | Path) -> int:
         existing_codes.add(data["code"])
         inserted += 1
     db.session.commit()
+    return inserted
+
+
+class WorkbookImportError(Exception):
+    pass
+
+
+def _current_fiscal_year() -> str:
+    today = date.today()
+    start = today.year if today.month >= 4 else today.year - 1
+    return f"{start}-{start + 1}"
+
+
+def parse_workbook_import(stream: BytesIO) -> tuple[str, list[dict], list[dict]]:
+    """Parse the department cash-flow workbook for branch budget import.
+
+    Returns ``(fiscal_year, accounts, line_items)``. Account rows include
+    headers and postable rows; line items contain only postable rows that
+    have an annual or monthly figure.
+    """
+    import openpyxl
+
+    try:
+        wb = openpyxl.load_workbook(stream, data_only=True)
+    except Exception as exc:
+        raise WorkbookImportError("The uploaded file is not a valid Excel workbook.") from exc
+
+    ws = wb.active
+    fiscal_year = None
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 10), values_only=False):
+        for cell in row:
+            value = cell.value
+            if isinstance(value, str):
+                match = re.search(r"(?<!\d)(20\d{2})-(20\d{2})(?!\d)", value)
+                if match and int(match.group(2)) == int(match.group(1)) + 1:
+                    fiscal_year = f"{match.group(1)}-{match.group(2)}"
+                    break
+        if fiscal_year:
+            break
+    fiscal_year = fiscal_year or _current_fiscal_year()
+
+    accounts: list[dict] = []
+    line_items: list[dict] = []
+    seen_codes: set[str] = set()
+    for row in range(1, ws.max_row + 1):
+        obj = ws.cell(row, 1).value
+        s1 = ws.cell(row, 2).value
+        s2 = ws.cell(row, 3).value
+        s3 = ws.cell(row, 4).value
+        description = ws.cell(row, 5).value
+        if not isinstance(obj, (int, float)):
+            continue
+        if not all(isinstance(v, (int, float)) for v in (s1, s2, s3)):
+            continue
+        if not isinstance(description, str) or not description.strip():
+            continue
+
+        obj_i, s1_i, s2_i, s3_i = int(obj), int(s1), int(s2), int(s3)
+        code = ChartOfAccount.build_code(obj_i, s1_i, s2_i, s3_i)
+        is_header = s2_i == 0 or s3_i == 0
+        data = {
+            "code": code,
+            "obj": obj_i,
+            "s1": s1_i,
+            "s2": s2_i,
+            "s3": s3_i,
+            "description": description.strip(),
+            "is_header": is_header,
+        }
+        if code not in seen_codes:
+            accounts.append(data)
+            seen_codes.add(code)
+
+        if is_header:
+            continue
+        raw_annual = ws.cell(row, 6).value
+        raw_monthly = [ws.cell(row, col).value for col in range(7, 19)]
+        if not any(isinstance(v, (int, float)) and not isinstance(v, bool)
+                   for v in [raw_annual] + raw_monthly):
+            continue
+
+        monthly = []
+        for value in raw_monthly:
+            if value is None or isinstance(value, str) and not value.strip():
+                monthly.append(0.0)
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                monthly.append(float(value))
+            else:
+                raise WorkbookImportError(
+                    f"Invalid monthly amount in row {row} for account {code}."
+                )
+        if isinstance(raw_annual, (int, float)) and not isinstance(raw_annual, bool):
+            annual = float(raw_annual)
+        else:
+            annual = sum(monthly)
+        if annual < 0 or any(value < 0 for value in monthly):
+            raise WorkbookImportError(
+                f"Negative amounts are not allowed in row {row} for account {code}."
+            )
+        line_items.append({
+            "code": code,
+            "annual_amount": annual,
+            "monthly_amounts": monthly,
+            "activity": None,
+        })
+
+    if not accounts:
+        raise WorkbookImportError("No chart-of-account rows were found in the workbook.")
+    return fiscal_year, accounts, line_items
+
+
+def upsert_accounts(accounts: list[dict]) -> int:
+    existing = {account.code: account for account in ChartOfAccount.query.all()}
+    inserted = 0
+    for data in accounts:
+        account = existing.get(data["code"])
+        if account is None:
+            account = ChartOfAccount(**data)
+            db.session.add(account)
+            existing[data["code"]] = account
+            inserted += 1
+        else:
+            account.obj = data["obj"]
+            account.s1 = data["s1"]
+            account.s2 = data["s2"]
+            account.s3 = data["s3"]
+            account.description = data["description"]
+            account.is_header = data["is_header"]
+    db.session.flush()
     return inserted

@@ -2,6 +2,7 @@ import os
 import re
 from datetime import datetime, timezone
 from functools import wraps
+from io import BytesIO
 
 from flask import (
     abort, current_app, flash, redirect, render_template, request, url_for,
@@ -20,9 +21,15 @@ from .security import (
 from ..audit import record_audit
 from ..extensions import db
 from ..models import (
-    AuditLog, Branch, BudgetSubmission, DecisionHistory, Notification, User,
+    AuditLog, Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount,
+    DecisionHistory, Notification, User,
 )
-from ..models.budget import BudgetState
+from ..models.budget import ACTIVE_STATES, BudgetState
+from ..chart_of_accounts.loader import (
+    WorkbookImportError,
+    parse_workbook_import,
+    upsert_accounts,
+)
 from ..notifications import notify
 from ..rbac import Permission, Role, user_has_permission
 
@@ -763,6 +770,115 @@ def admin_create_branch():
     )
     db.session.commit()
     flash(f"Created branch '{branch.name}'.", "success")
+    return redirect(url_for("web.admin_branches"))
+
+
+@bp.post("/admin/branches/import")
+@bp.post("/admin/branches/import-workbook")
+@_manage_branches_required
+def admin_import_branch_workbook():
+    branch_id = (
+        request.form.get("branch_id")
+        or request.form.get("target_branch_id")
+        or ""
+    ).strip()
+    branch_code = request.form.get("branch_code", "").strip().upper()
+    branch = db.session.get(Branch, int(branch_id)) if branch_id.isdigit() else None
+    if branch is None and branch_code:
+        branch = Branch.query.filter_by(code=branch_code).first()
+    if branch is None:
+        flash("Select a valid branch for the imported workbook.", "error")
+        return redirect(url_for("web.admin_branches"))
+
+    uploaded = (
+        request.files.get("workbook")
+        or request.files.get("file")
+        or request.files.get("document")
+    )
+    if uploaded is None or not uploaded.filename:
+        flash("Choose an Excel workbook to import.", "error")
+        return redirect(url_for("web.admin_branches"))
+    if not uploaded.filename.lower().endswith(".xlsx"):
+        flash("Only .xlsx Excel workbooks can be imported.", "error")
+        return redirect(url_for("web.admin_branches"))
+
+    try:
+        data = uploaded.read()
+        if len(data) > 10 * 1024 * 1024:
+            raise WorkbookImportError("The workbook exceeds the 10 MB import limit.")
+        fiscal_year, accounts, line_items = parse_workbook_import(BytesIO(data))
+    except WorkbookImportError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("web.admin_branches"))
+
+    duplicate = (
+        BudgetSubmission.query.filter_by(
+            branch_id=branch.id,
+            period_type="yearly",
+            fiscal_year=fiscal_year,
+            period_index=0,
+        )
+        .filter(BudgetSubmission.state.in_([state.value for state in ACTIVE_STATES]))
+        .first()
+    )
+    if duplicate is not None:
+        flash(
+            f"{branch.name} already has an active {fiscal_year} yearly budget "
+            f"(submission #{duplicate.id}).",
+            "error",
+        )
+        return redirect(url_for("web.admin_branches"))
+
+    account_inserted = upsert_accounts(accounts)
+    account_by_code = {account.code: account for account in ChartOfAccount.query.all()}
+
+    submission = BudgetSubmission(
+        branch_id=branch.id,
+        period_type="yearly",
+        fiscal_year=fiscal_year,
+        period_index=0,
+        state=BudgetState.DRAFT.value,
+        submitted_by_id=current_user.id,
+    )
+    db.session.add(submission)
+    db.session.flush()
+
+    imported_items = 0
+    for line in line_items:
+        account = account_by_code.get(line["code"])
+        if account is None or account.is_header:
+            continue
+        item = BudgetLineItem(
+            submission_id=submission.id,
+            account_id=account.id,
+            annual_amount=line["annual_amount"],
+            monthly_amounts=line["monthly_amounts"],
+            activity=line["activity"],
+        )
+        item.recompute()
+        db.session.add(item)
+        imported_items += 1
+
+    record_audit(
+        current_user,
+        "BRANCH_WORKBOOK_IMPORTED",
+        "Branch",
+        branch.id,
+        after={
+            "filename": uploaded.filename,
+            "fiscal_year": fiscal_year,
+            "account_count": len(accounts),
+            "new_account_count": account_inserted,
+            "line_item_count": imported_items,
+            "submission_id": submission.id,
+        },
+    )
+    db.session.commit()
+    flash(
+        f"Imported {imported_items} budget line(s) for {branch.name} "
+        f"for FY {fiscal_year}; created submission #{submission.id}.",
+        "success",
+    )
     return redirect(url_for("web.admin_branches"))
 
 

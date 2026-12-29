@@ -22,6 +22,29 @@
   </form>
 </section>
 
+<section class="card">
+  <h2>Import branch cash-flow workbook</h2>
+  <p class="muted">Import the workbook's chart-of-account lines and budget figures into a yearly draft for one branch.</p>
+  <form method="post" action="{{ url_for('web.admin_import_branch_workbook') }}" enctype="multipart/form-data" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div>
+      <label for="import-branch">Target branch</label>
+      <select id="import-branch" name="branch_id" required>
+        <option value="">Select a branch</option>
+        {% for b in branches %}
+        <option value="{{ b.id }}">{{ b.name }} ({{ b.code }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="import-workbook">Excel workbook (.xlsx)</label>
+      <input id="import-workbook" name="workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+      <span class="hint">Maximum 10 MB. Existing active submissions for the workbook's fiscal year are not overwritten.</span>
+    </div>
+    <button type="submit" class="primary">Import workbook</button>
+  </form>
+</section>
+
 <div class="table-wrap">
 <table>
   <thead>
