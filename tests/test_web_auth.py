@@ -340,6 +340,7 @@ def test_admin_can_add_view_edit_and_delete_branches(web, db, users, branches):
 
     resp = web.get("/admin/branches")
     assert resp.status_code == 200 and b"HRM&amp;A" in resp.data
+    assert b"Import yearly budget ceiling" in resp.data
 
     resp = post(web, "/admin/branches", name="Executive Branch", code="exec")
     assert resp.status_code == 302
