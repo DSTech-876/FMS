@@ -39,6 +39,12 @@
 </ol>
 {% endif %}
 
+{% if department_reference and submission.period_type == 'yearly' %}
+<div class="alert alert-info" role="status"><div>
+  Department reference {{ department_reference.source_filename }} for FY {{ submission.fiscal_year }} is used as the annual ceiling across all branches. Submitted, under-review and approved branch allocations count against each account's ceiling.
+</div></div>
+{% endif %}
+
 <div class="grid">
   <section class="card">
     <h2>Summary</h2>
@@ -106,7 +112,7 @@
   <h2>{{ icon('plus') }}Add a line item</h2>
   {% if accounts %}
   {{ line_item_form(url_for('web.budgets_add_line_item', submission_id=submission.id), accounts, form,
-                    known_activities, icon('plus') ~ 'Add line item', month_names) }}
+                    known_activities, icon('plus') ~ 'Add line item', month_names, reference_limits) }}
   <p class="hint">Add as many lines as you need, then use <a href="#submit">Submit for review</a> at the top.</p>
   {% else %}
   <p class="muted">No chart-of-account lines are loaded. Ask an administrator to run the seed script.</p>
@@ -121,6 +127,7 @@
     <thead>
       <tr>
         <th>Account</th><th>Description</th><th>Activity</th><th class="num">Annual</th>
+        {% if department_reference and submission.period_type == 'yearly' %}<th class="num">Department ceiling</th><th class="num">Remaining</th>{% endif %}
         {% for name in month_names %}<th class="num">{{ name }}</th>{% endfor %}
         <th class="num">Total</th><th class="num">Balance</th>
         {% if can_edit %}<th></th>{% endif %}
@@ -133,6 +140,11 @@
         <td>{{ li.account.description }}</td>
         <td>{{ li.activity or "—" }}</td>
         <td class="num">{{ "{:,.2f}".format(li.annual_amount|float) }}</td>
+        {% if department_reference and submission.period_type == 'yearly' %}
+        {% set limit = reference_limits.get(li.account_id, {"ceiling": 0, "committed": 0, "current": 0, "remaining": 0}) %}
+        <td class="num">{{ "{:,.2f}".format(limit.ceiling) }}</td>
+        <td class="num{% if limit.remaining < 0 %} neg{% endif %}">{{ "{:,.2f}".format(limit.remaining) }}</td>
+        {% endif %}
         {% for m in range(12) %}<td class="num">{{ "{:,.2f}".format((li.monthly_amounts[m] if m < li.monthly_amounts|length else 0)|float) }}</td>{% endfor %}
         <td class="num">{{ "{:,.2f}".format(li.total_to_date|float) }}</td>
         <td class="num{% if li.balance|float < 0 %} neg{% endif %}">{{ "{:,.2f}".format(li.balance|float) }}</td>
@@ -148,7 +160,7 @@
         {% endif %}
       </tr>
     {% else %}
-      <tr><td colspan="{{ 19 if can_edit else 18 }}" class="muted">No line items yet.</td></tr>
+      <tr><td colspan="{{ 21 if can_edit and department_reference and submission.period_type == 'yearly' else (20 if department_reference and submission.period_type == 'yearly' else (19 if can_edit else 18)) }}" class="muted">No line items yet.</td></tr>
     {% endfor %}
     </tbody>
     {% if submission.line_items %}
@@ -156,6 +168,7 @@
       <tr>
         <th colspan="3">Total</th>
         <th class="num">{{ "{:,.2f}".format(totals.annual) }}</th>
+        {% if department_reference and submission.period_type == 'yearly' %}<th></th><th></th>{% endif %}
         {% for v in totals.monthly %}<th class="num">{{ "{:,.2f}".format(v) }}</th>{% endfor %}
         <th class="num">{{ "{:,.2f}".format(totals.to_date) }}</th>
         <th class="num">{{ "{:,.2f}".format(totals.balance) }}</th>

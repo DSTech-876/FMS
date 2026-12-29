@@ -371,64 +371,73 @@ def test_admin_can_add_view_edit_and_delete_branches(web, db, users, branches):
     assert AuditLog.query.filter_by(action="BRANCH_DELETED", entity_id=branch.id).count() == 1
 
 
-def test_admin_can_import_workbook_for_a_branch(web, db, users, branches):
+def test_admin_can_import_department_yearly_reference(web, db, users, branches):
     from io import BytesIO
     import openpyxl
-    from fms.models import BudgetLineItem, BudgetSubmission, ChartOfAccount
+    from fms.models import (
+        BudgetSubmission,
+        ChartOfAccount,
+        DepartmentBudgetReference,
+    )
 
     web_login(web, "admin")
     workbook = openpyxl.Workbook()
     ws = workbook.active
+    ws["E1"] = 42035
     ws["E2"] = "Department of Government Chemist - FY 2027-2028"
     ws.append(["Obj", "S1", "S2", "S3", "DESCRIPTION", "Budget", *["Month"] * 12])
     ws.append([2, 1, 0, 0, "COMPENSATION", 100, *([0] * 12)])
     ws.append([2, 1, 1, 1, "Salaries", 100, *([10] * 12)])
-    payload = BytesIO()
-    workbook.save(payload)
-    payload.seek(0)
 
-    response = web.post(
-        "/admin/branches/import",
-        data={
-            "csrf_token": CSRF,
-            "branch_id": str(branches["anad"].id),
-            "workbook": (payload, "cash-flow.xlsx"),
-        },
-        content_type="multipart/form-data",
-    )
-    assert response.status_code == 302
+    def upload(filename):
+        payload = BytesIO()
+        workbook.save(payload)
+        payload.seek(0)
+        return web.post(
+            "/admin/budgets/import",
+            data={
+                "csrf_token": CSRF,
+                "workbook": (payload, filename),
+            },
+            content_type="multipart/form-data",
+        )
 
-    submission = BudgetSubmission.query.filter_by(
-        branch_id=branches["anad"].id,
-        fiscal_year="2027-2028",
+    assert upload("cash-flow.xlsx").status_code == 302
+    reference = DepartmentBudgetReference.query.filter_by(
+        fiscal_year="2027-2028"
     ).one()
-    assert submission.period_type == "yearly"
-    assert submission.state == "draft"
-    assert len(submission.line_items) == 1
-    item = submission.line_items[0]
-    assert item.account.code == "21.1.1"
-    assert float(item.annual_amount) == 100
-    assert len(item.monthly_amounts) == 12
+    assert reference.head_number == "42035"
+    assert reference.document_title == "Department of Government Chemist - FY 2027-2028"
+    assert len(reference.line_items) == 1
+    line = reference.line_items[0]
+    assert line.account.code == "21.1.1"
+    assert float(line.annual_amount) == 100
+    assert len(line.monthly_amounts) == 12
 
     account = ChartOfAccount.query.filter_by(code="21.1.1").one()
     assert account.description == "Salaries"
-    assert AuditLog.query.filter_by(action="BRANCH_WORKBOOK_IMPORTED").count() == 1
+    assert AuditLog.query.filter_by(action="DEPARTMENT_BUDGET_IMPORTED").count() == 1
 
-    # The same import is rejected rather than overwritten while the draft is active.
-    payload = BytesIO()
-    workbook.save(payload)
-    payload.seek(0)
-    response = web.post(
-        "/admin/branches/import",
-        data={
-            "csrf_token": CSRF,
-            "branch_id": str(branches["anad"].id),
-            "workbook": (payload, "cash-flow.xlsx"),
-        },
-        content_type="multipart/form-data",
-    )
-    assert response.status_code == 302
-    assert BudgetSubmission.query.filter_by(branch_id=branches["anad"].id).count() == 1
+    # Admins can update the reference until a branch submits against it.
+    assert upload("revised-reference.xlsx").status_code == 302
+    assert reference.source_filename == "revised-reference.xlsx"
+    assert AuditLog.query.filter_by(action="DEPARTMENT_BUDGET_IMPORTED").count() == 2
+
+    db.session.add(BudgetSubmission(
+        branch_id=branches["anad"].id,
+        period_type="yearly",
+        fiscal_year="2027-2028",
+        period_index=0,
+        state="submitted",
+        submitted_by_id=users["branch_head_anad"].id,
+    ))
+    db.session.commit()
+    assert upload("locked-reference.xlsx").status_code == 302
+    assert reference.source_filename == "revised-reference.xlsx"
+
+    assert BudgetSubmission.query.filter_by(
+        branch_id=branches["anad"].id
+    ).count() == 1
 
 
 def test_branch_delete_blocked_when_it_has_members(web, users, branches):

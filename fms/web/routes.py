@@ -21,10 +21,11 @@ from .security import (
 from ..audit import record_audit
 from ..extensions import db
 from ..models import (
-    AuditLog, Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount,
+    AuditLog, Branch, BudgetSubmission, ChartOfAccount,
+    DepartmentBudgetReference, DepartmentBudgetReferenceLine,
     DecisionHistory, Notification, User,
 )
-from ..models.budget import ACTIVE_STATES, BudgetState
+from ..models.budget import BudgetState
 from ..chart_of_accounts.loader import (
     WorkbookImportError,
     parse_workbook_import,
@@ -734,8 +735,12 @@ def admin_delete_user(user_id):
 def admin_branches():
     branches = Branch.query.order_by(Branch.name).all()
     active_users = User.query.filter_by(active=True).order_by(User.username).all()
+    budget_references = DepartmentBudgetReference.query.order_by(
+        DepartmentBudgetReference.fiscal_year.desc()
+    ).all()
     return render_template(
         "admin/branches.html", branches=branches, users=active_users,
+        budget_references=budget_references,
     )
 
 
@@ -773,23 +778,11 @@ def admin_create_branch():
     return redirect(url_for("web.admin_branches"))
 
 
+@bp.post("/admin/budgets/import")
 @bp.post("/admin/branches/import")
 @bp.post("/admin/branches/import-workbook")
 @_manage_branches_required
-def admin_import_branch_workbook():
-    branch_id = (
-        request.form.get("branch_id")
-        or request.form.get("target_branch_id")
-        or ""
-    ).strip()
-    branch_code = request.form.get("branch_code", "").strip().upper()
-    branch = db.session.get(Branch, int(branch_id)) if branch_id.isdigit() else None
-    if branch is None and branch_code:
-        branch = Branch.query.filter_by(code=branch_code).first()
-    if branch is None:
-        flash("Select a valid branch for the imported workbook.", "error")
-        return redirect(url_for("web.admin_branches"))
-
+def admin_import_department_budget():
     uploaded = (
         request.files.get("workbook")
         or request.files.get("file")
@@ -803,80 +796,96 @@ def admin_import_branch_workbook():
         return redirect(url_for("web.admin_branches"))
 
     try:
-        data = uploaded.read()
+        data = uploaded.stream.read(10 * 1024 * 1024 + 1)
         if len(data) > 10 * 1024 * 1024:
             raise WorkbookImportError("The workbook exceeds the 10 MB import limit.")
-        fiscal_year, accounts, line_items = parse_workbook_import(BytesIO(data))
+        (
+            fiscal_year,
+            document_title,
+            head_number,
+            accounts,
+            line_items,
+        ) = parse_workbook_import(BytesIO(data))
     except WorkbookImportError as exc:
         flash(str(exc), "error")
         return redirect(url_for("web.admin_branches"))
 
-    duplicate = (
-        BudgetSubmission.query.filter_by(
-            branch_id=branch.id,
-            period_type="yearly",
-            fiscal_year=fiscal_year,
-            period_index=0,
-        )
-        .filter(BudgetSubmission.state.in_([state.value for state in ACTIVE_STATES]))
-        .first()
-    )
-    if duplicate is not None:
+    reference = DepartmentBudgetReference.query.filter_by(
+        fiscal_year=fiscal_year
+    ).with_for_update().first()
+    committed = None
+    if reference is not None:
+        committed = BudgetSubmission.query.filter_by(
+            period_type="yearly", fiscal_year=fiscal_year
+        ).filter(BudgetSubmission.state != BudgetState.DRAFT.value).first()
+    if committed is not None:
         flash(
-            f"{branch.name} already has an active {fiscal_year} yearly budget "
-            f"(submission #{duplicate.id}).",
+            f"The FY {fiscal_year} reference cannot be replaced after a branch "
+            f"budget has been submitted (submission #{committed.id}).",
             "error",
         )
         return redirect(url_for("web.admin_branches"))
 
     account_inserted = upsert_accounts(accounts)
     account_by_code = {account.code: account for account in ChartOfAccount.query.all()}
-
-    submission = BudgetSubmission(
-        branch_id=branch.id,
-        period_type="yearly",
-        fiscal_year=fiscal_year,
-        period_index=0,
-        state=BudgetState.DRAFT.value,
-        submitted_by_id=current_user.id,
-    )
-    db.session.add(submission)
+    before = None
+    if reference is None:
+        reference = DepartmentBudgetReference(
+            fiscal_year=fiscal_year,
+            source_filename=uploaded.filename[:255],
+            document_title=document_title,
+            head_number=head_number,
+            imported_by_id=current_user.id,
+        )
+        db.session.add(reference)
+    else:
+        before = {
+            "fiscal_year": reference.fiscal_year,
+            "source_filename": reference.source_filename,
+            "document_title": reference.document_title,
+            "head_number": reference.head_number,
+            "line_count": len(reference.line_items),
+        }
+        reference.source_filename = uploaded.filename[:255]
+        reference.document_title = document_title
+        reference.head_number = head_number
+        reference.imported_by_id = current_user.id
+        reference.imported_at = datetime.now(timezone.utc)
+        reference.line_items.clear()
     db.session.flush()
 
-    imported_items = 0
     for line in line_items:
         account = account_by_code.get(line["code"])
         if account is None or account.is_header:
             continue
-        item = BudgetLineItem(
-            submission_id=submission.id,
+        db.session.add(DepartmentBudgetReferenceLine(
+            reference_id=reference.id,
             account_id=account.id,
             annual_amount=line["annual_amount"],
             monthly_amounts=line["monthly_amounts"],
-            activity=line["activity"],
-        )
-        item.recompute()
-        db.session.add(item)
-        imported_items += 1
+        ))
 
     record_audit(
         current_user,
-        "BRANCH_WORKBOOK_IMPORTED",
-        "Branch",
-        branch.id,
+        "DEPARTMENT_BUDGET_IMPORTED",
+        "DepartmentBudgetReference",
+        reference.id,
+        before=before,
         after={
             "filename": uploaded.filename,
             "fiscal_year": fiscal_year,
+            "document_title": document_title,
+            "head_number": head_number,
             "account_count": len(accounts),
             "new_account_count": account_inserted,
-            "line_item_count": imported_items,
-            "submission_id": submission.id,
+            "line_item_count": len(line_items),
         },
     )
     db.session.commit()
     flash(
-        f"Imported {imported_items} budget line(s) for {branch.name} "
-        f"for FY {fiscal_year}; created submission #{submission.id}.",
+        f"Imported {len(line_items)} department reference line(s) for FY "
+        f"{fiscal_year}. Branch yearly budgets will use these amounts as "
+        "account ceilings.",
         "success",
     )
     return redirect(url_for("web.admin_branches"))

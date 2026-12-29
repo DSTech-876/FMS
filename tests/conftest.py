@@ -3,7 +3,13 @@ import pytest
 from fms import create_app
 from fms.config import TestConfig
 from fms.extensions import db as _db
-from fms.models import Branch, ChartOfAccount, User
+from fms.models import (
+    Branch,
+    ChartOfAccount,
+    DepartmentBudgetReference,
+    DepartmentBudgetReferenceLine,
+    User,
+)
 from fms.rbac import Role
 
 
@@ -32,12 +38,24 @@ def branches(db):
 
 
 @pytest.fixture()
-def account(db):
+def account(db, users):
     acc = ChartOfAccount(
         code="21.1.1", obj=2, s1=1, s2=1, s3=1,
         description="Salaries (monthly paid staff)", is_header=False,
     )
     db.session.add(acc)
+    db.session.commit()
+    reference = DepartmentBudgetReference(
+        fiscal_year="2027-2028",
+        source_filename="test-department.xlsx",
+        imported_by_id=users["admin"].id,
+    )
+    reference.line_items.append(DepartmentBudgetReferenceLine(
+        account_id=acc.id,
+        annual_amount=1_000_000_000,
+        monthly_amounts=[0] * 12,
+    ))
+    db.session.add(reference)
     db.session.commit()
     return acc
 

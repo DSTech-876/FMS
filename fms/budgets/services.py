@@ -17,6 +17,7 @@ from ..models import (
     BudgetLineItem,
     BudgetState,
     BudgetSubmission,
+    DepartmentBudgetReference,
     DecisionHistory,
 )
 from ..models.budget import ACTIVE_STATES
@@ -225,13 +226,69 @@ def remove_line_item(user, submission: BudgetSubmission, item: BudgetLineItem) -
     db.session.commit()
 
 
-def validate_submission(submission: BudgetSubmission) -> list[str]:
+def validate_submission(
+    submission: BudgetSubmission, *, lock_reference: bool = False
+) -> list[str]:
     """Return a list of human-readable validation errors; empty means valid."""
     errors: list[str] = []
     tolerance = current_app.config.get("BUDGET_RECONCILIATION_TOLERANCE", 0.01)
 
     if not submission.line_items:
         errors.append("Submission has no line items.")
+
+    if submission.period_type == "yearly":
+        reference_query = DepartmentBudgetReference.query.filter_by(
+            fiscal_year=submission.fiscal_year
+        )
+        if lock_reference:
+            reference_query = reference_query.with_for_update()
+        reference = reference_query.first()
+        if reference is None:
+            errors.append(
+                f"No department budget reference is loaded for FY "
+                f"{submission.fiscal_year}."
+            )
+        else:
+            ceilings = {
+                line.account_id: float(line.annual_amount)
+                for line in reference.line_items
+            }
+            allocated: dict[int, float] = {}
+            consuming_states = (
+                BudgetState.SUBMITTED.value,
+                BudgetState.UNDER_REVIEW.value,
+                BudgetState.APPROVED.value,
+            )
+            other_submissions = BudgetSubmission.query.filter_by(
+                period_type="yearly",
+                fiscal_year=submission.fiscal_year,
+            ).filter(
+                BudgetSubmission.id != submission.id,
+                BudgetSubmission.state.in_(consuming_states),
+            ).all()
+            for other in other_submissions:
+                for item in other.line_items:
+                    allocated[item.account_id] = (
+                        allocated.get(item.account_id, 0.0) + float(item.annual_amount)
+                    )
+            for item in submission.line_items:
+                allocated[item.account_id] = (
+                    allocated.get(item.account_id, 0.0) + float(item.annual_amount)
+                )
+            for account_id, amount in allocated.items():
+                ceiling = ceilings.get(account_id, 0.0)
+                if amount > ceiling + current_app.config.get(
+                    "BUDGET_RECONCILIATION_TOLERANCE", 0.01
+                ):
+                    from ..models import ChartOfAccount
+
+                    account = db.session.get(ChartOfAccount, account_id)
+                    code = account.code if account else str(account_id)
+                    errors.append(
+                        f"Account {code}: yearly branch allocations "
+                        f"({amount:.2f}) exceed the department reference ceiling "
+                        f"({ceiling:.2f}) for FY {submission.fiscal_year}."
+                    )
 
     for item in submission.line_items:
         item.recompute()
@@ -273,7 +330,7 @@ def submit(user, submission: BudgetSubmission) -> BudgetSubmission:
             f"Cannot submit from state '{submission.state}'.", status_code=409
         )
 
-    errors = validate_submission(submission)
+    errors = validate_submission(submission, lock_reference=True)
     if errors:
         raise BudgetError("Validation failed.", status_code=422, errors=errors)
 

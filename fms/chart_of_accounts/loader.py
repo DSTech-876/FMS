@@ -82,12 +82,14 @@ def _current_fiscal_year() -> str:
     return f"{start}-{start + 1}"
 
 
-def parse_workbook_import(stream: BytesIO) -> tuple[str, list[dict], list[dict]]:
+def parse_workbook_import(
+    stream: BytesIO,
+) -> tuple[str, str, str | None, list[dict], list[dict]]:
     """Parse the department cash-flow workbook for branch budget import.
 
-    Returns ``(fiscal_year, accounts, line_items)``. Account rows include
-    headers and postable rows; line items contain only postable rows that
-    have an annual or monthly figure.
+    Returns ``(fiscal_year, document_title, head_number, accounts, line_items)``.
+    Account rows include headers and postable rows; line items contain the
+    workbook's postable budget rows.
     """
     import openpyxl
 
@@ -97,6 +99,10 @@ def parse_workbook_import(stream: BytesIO) -> tuple[str, list[dict], list[dict]]
         raise WorkbookImportError("The uploaded file is not a valid Excel workbook.") from exc
 
     ws = wb.active
+    head_number = ws.cell(1, 5).value
+    head_number = str(head_number).strip() if head_number is not None else None
+    document_title = ws.cell(2, 5).value
+    document_title = str(document_title).strip() if document_title else ""
     fiscal_year = None
     for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 10), values_only=False):
         for cell in row:
@@ -146,9 +152,6 @@ def parse_workbook_import(stream: BytesIO) -> tuple[str, list[dict], list[dict]]
             continue
         raw_annual = ws.cell(row, 6).value
         raw_monthly = [ws.cell(row, col).value for col in range(7, 19)]
-        if not any(isinstance(v, (int, float)) and not isinstance(v, bool)
-                   for v in [raw_annual] + raw_monthly):
-            continue
 
         monthly = []
         for value in raw_monthly:
@@ -162,8 +165,14 @@ def parse_workbook_import(stream: BytesIO) -> tuple[str, list[dict], list[dict]]
                 )
         if isinstance(raw_annual, (int, float)) and not isinstance(raw_annual, bool):
             annual = float(raw_annual)
-        else:
+        elif raw_annual is None or (
+            isinstance(raw_annual, str) and not raw_annual.strip()
+        ):
             annual = sum(monthly)
+        else:
+            raise WorkbookImportError(
+                f"Invalid annual amount in row {row} for account {code}."
+            )
         if annual < 0 or any(value < 0 for value in monthly):
             raise WorkbookImportError(
                 f"Negative amounts are not allowed in row {row} for account {code}."
@@ -177,7 +186,13 @@ def parse_workbook_import(stream: BytesIO) -> tuple[str, list[dict], list[dict]]
 
     if not accounts:
         raise WorkbookImportError("No chart-of-account rows were found in the workbook.")
-    return fiscal_year, accounts, line_items
+    return (
+        fiscal_year,
+        document_title[:255],
+        head_number[:30] if head_number else None,
+        accounts,
+        line_items,
+    )
 
 
 def upsert_accounts(accounts: list[dict]) -> int:

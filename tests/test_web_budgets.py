@@ -1,6 +1,11 @@
 import pytest
 
-from fms.models import BudgetSubmission, ChartOfAccount, Notification
+from fms.models import (
+    BudgetSubmission,
+    ChartOfAccount,
+    DepartmentBudgetReference,
+    Notification,
+)
 from fms.web.budgets import _parse_amount
 
 from .test_web_auth import CSRF, post, web_login
@@ -61,6 +66,48 @@ def test_branch_head_prepares_and_submits_budget_then_finance_approves(web, user
     post(web, f"/budgets/{submission.id}/decide", decision="approve", comment="OK")
     assert submission.state == "approved"
     assert [d.to_state for d in submission.decisions] == ["submitted", "approved"]
+
+
+def test_yearly_branch_allocations_cannot_exceed_department_reference(
+    web, db, users, branches, account
+):
+    reference = DepartmentBudgetReference.query.filter_by(
+        fiscal_year="2027-2028"
+    ).one()
+    reference.line_items[0].annual_amount = 100
+    db.session.commit()
+
+    web_login(web, "branch_head_hrma")
+    first = _create_draft(web, account)
+    post(web, f"/budgets/{first.id}/line-items", account_id=str(account.id),
+         annual_amount="60")
+    post(web, f"/budgets/{first.id}/submit")
+    assert first.state == "submitted"
+    post(web, "/logout")
+
+    web_login(web, "branch_head_anad")
+    second = _create_draft(web, account)
+    post(web, f"/budgets/{second.id}/line-items", account_id=str(account.id),
+         annual_amount="50")
+    post(web, f"/budgets/{second.id}/submit")
+    assert second.state == "draft"
+    assert b"yearly branch allocations (110.00) exceed the department reference ceiling (100.00)" in web.get(
+        f"/budgets/{second.id}"
+    ).data
+
+
+def test_yearly_submission_requires_department_reference(web, db, account):
+    db.session.query(DepartmentBudgetReference).delete()
+    db.session.commit()
+    web_login(web, "branch_head_hrma")
+    submission = _create_draft(web, account)
+    post(web, f"/budgets/{submission.id}/line-items", account_id=str(account.id),
+         annual_amount="100")
+    post(web, f"/budgets/{submission.id}/submit")
+    assert submission.state == "draft"
+    assert b"No department budget reference is loaded for FY 2027-2028" in web.get(
+        f"/budgets/{submission.id}"
+    ).data
 
 
 def test_review_queue_respects_branch_and_fiscal_year_filters(web, users, account, branches):
@@ -251,11 +298,22 @@ def test_review_queue_respects_non_review_state_filter(web, users, account):
 
 @pytest.fixture()
 def more_accounts(db, account):
+    from fms.models import DepartmentBudgetReferenceLine
+
     header = ChartOfAccount(code="21.0.0", obj=2, s1=1, s2=0, s3=0,
                             description="COMPENSATION OF EMPLOYEES", is_header=True)
     travel = ChartOfAccount(code="22.1.1", obj=2, s1=2, s2=1, s3=1,
                             description="Local travel", is_header=False)
     db.session.add_all([header, travel])
+    db.session.commit()
+    reference = DepartmentBudgetReference.query.filter_by(
+        fiscal_year="2027-2028"
+    ).one()
+    reference.line_items.append(DepartmentBudgetReferenceLine(
+        account_id=travel.id,
+        annual_amount=1_000_000_000,
+        monthly_amounts=[0] * 12,
+    ))
     db.session.commit()
     return {"header": header, "travel": travel}
 

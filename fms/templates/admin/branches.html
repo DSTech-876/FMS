@@ -23,25 +23,37 @@
 </section>
 
 <section class="card">
-  <h2>Import branch cash-flow workbook</h2>
-  <p class="muted">Import the workbook's chart-of-account lines and budget figures into a yearly draft for one branch.</p>
-  <form method="post" action="{{ url_for('web.admin_import_branch_workbook') }}" enctype="multipart/form-data" class="form-grid">
+  <h2>Department yearly budget reference</h2>
+  <p class="muted">Import the department's cash-flow workbook once per fiscal year. It becomes the account-by-account ceiling and reference for every branch's yearly budget.</p>
+  {% if budget_references %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Fiscal year</th><th>Department/title</th><th>Head No.</th><th>Source workbook</th><th>Imported</th><th>Budget lines</th></tr></thead>
+      <tbody>
+      {% for reference in budget_references %}
+        <tr>
+          <td>{{ reference.fiscal_year }}</td>
+          <td>{{ reference.document_title or "—" }}</td>
+          <td>{{ reference.head_number or "—" }}</td>
+          <td>{{ reference.source_filename }}</td>
+          <td>{{ reference.imported_at.strftime("%Y-%m-%d %H:%M") }}</td>
+          <td>{{ reference.line_items|length }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No department budget references have been imported yet.</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('web.admin_import_department_budget') }}" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <div>
-      <label for="import-branch">Target branch</label>
-      <select id="import-branch" name="branch_id" required>
-        <option value="">Select a branch</option>
-        {% for b in branches %}
-        <option value="{{ b.id }}">{{ b.name }} ({{ b.code }})</option>
-        {% endfor %}
-      </select>
-    </div>
     <div>
       <label for="import-workbook">Excel workbook (.xlsx)</label>
       <input id="import-workbook" name="workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-      <span class="hint">Maximum 10 MB. Existing active submissions for the workbook's fiscal year are not overwritten.</span>
+      <span class="hint">Maximum 10 MB. A reference cannot be replaced after any branch submits a yearly budget for that fiscal year.</span>
     </div>
-    <button type="submit" class="primary">Import workbook</button>
+    <button type="submit" class="primary">Import department reference</button>
   </form>
 </section>
 
