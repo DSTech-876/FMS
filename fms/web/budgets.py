@@ -19,7 +19,13 @@ from ..budgets.export import ExportError, build_cash_flow_workbook
 from ..budgets.services import BudgetError
 from ..budgets.summary import MONTH_NAMES, SummaryError, build_summary, build_summary_workbook
 from ..extensions import db
-from ..models import Branch, BudgetLineItem, BudgetSubmission, ChartOfAccount
+from ..models import (
+    Branch,
+    BudgetLineItem,
+    BudgetSubmission,
+    ChartOfAccount,
+    DepartmentBudgetReference,
+)
 from ..models.budget import BudgetState, PeriodType
 from ..rbac import Permission, user_has_permission
 from .routes import BUDGET_STATE_LABELS
@@ -44,6 +50,55 @@ PERIOD_INDEX_RANGE = {
     PeriodType.QUARTERLY.value: range(1, 5),
     PeriodType.YEARLY.value: range(0, 1),
 }
+REFERENCE_ALLOCATION_STATES = (
+    BudgetState.SUBMITTED.value,
+    BudgetState.UNDER_REVIEW.value,
+    BudgetState.APPROVED.value,
+)
+
+
+def _department_reference_context(fiscal_year: str, submission=None):
+    reference = DepartmentBudgetReference.query.filter_by(
+        fiscal_year=fiscal_year
+    ).first()
+    if reference is None:
+        return None, {}
+
+    limits = {
+        line.account_id: {
+            "ceiling": float(line.annual_amount),
+            "committed": 0.0,
+            "current": 0.0,
+        }
+        for line in reference.line_items
+    }
+    committed = BudgetSubmission.query.filter_by(
+        period_type="yearly",
+        fiscal_year=fiscal_year,
+    ).filter(
+        BudgetSubmission.state.in_(REFERENCE_ALLOCATION_STATES),
+    )
+    if submission is not None:
+        committed = committed.filter(BudgetSubmission.id != submission.id)
+    for existing in committed.all():
+        for item in existing.line_items:
+            row = limits.setdefault(
+                item.account_id,
+                {"ceiling": 0.0, "committed": 0.0, "current": 0.0},
+            )
+            row["committed"] += float(item.annual_amount)
+
+    if submission is not None:
+        for item in submission.line_items:
+            row = limits.setdefault(
+                item.account_id,
+                {"ceiling": 0.0, "committed": 0.0, "current": 0.0},
+            )
+            row["current"] += float(item.annual_amount)
+
+    for row in limits.values():
+        row["remaining"] = row["ceiling"] - row["committed"] - row["current"]
+    return reference, limits
 
 
 def period_label(submission: BudgetSubmission) -> str:
@@ -446,8 +501,15 @@ def budgets_new():
         "period": request.form.get("period", "yearly:0"),
         "fiscal_year": request.form.get("fiscal_year", current_fiscal_year()).strip(),
     }
+    department_reference = None
+    if form["period"].startswith("yearly:"):
+        department_reference, _ = _department_reference_context(form["fiscal_year"])
     if request.method == "GET":
-        return render_template("budgets/new.html", form=form)
+        return render_template(
+            "budgets/new.html",
+            form=form,
+            department_reference=department_reference,
+        )
 
     errors = []
     period_type, _, index_raw = form["period"].partition(":")
@@ -459,7 +521,11 @@ def budgets_new():
     if errors:
         for message in errors:
             flash(message, "error")
-        return render_template("budgets/new.html", form=form), 400
+        return render_template(
+            "budgets/new.html",
+            form=form,
+            department_reference=department_reference,
+        ), 400
 
     try:
         submission = services.create_submission(
@@ -471,7 +537,11 @@ def budgets_new():
         )
     except BudgetError as err:
         _flash_budget_error(err)
-        return render_template("budgets/new.html", form=form), err.status_code
+        return render_template(
+            "budgets/new.html",
+            form=form,
+            department_reference=department_reference,
+        ), err.status_code
     flash("Draft budget created. Add line items, then submit it for review.", "success")
     return redirect(url_for("web.budgets_detail", submission_id=submission.id))
 
@@ -483,6 +553,12 @@ def budgets_detail(submission_id):
     can_edit = _can_edit(submission)
     accounts = []
     validation_errors = []
+    department_reference = None
+    reference_limits = {}
+    if submission.period_type == "yearly":
+        department_reference, reference_limits = _department_reference_context(
+            submission.fiscal_year, submission
+        )
     if can_edit:
         accounts = _postable_accounts()
         if submission.line_items:
@@ -513,6 +589,8 @@ def budgets_detail(submission_id):
         state_labels=BUDGET_STATE_LABELS,
         known_activities=_known_activities() if can_edit else [],
         form=_empty_line_item_form(),
+        department_reference=department_reference,
+        reference_limits=reference_limits,
     )
 
 
@@ -558,6 +636,12 @@ def budgets_edit_line_item(submission_id, item_id):
         return back
 
     def render(form, status=200):
+        if submission.period_type == "yearly":
+            department_reference, reference_limits = _department_reference_context(
+                submission.fiscal_year, submission
+            )
+        else:
+            department_reference, reference_limits = None, {}
         return render_template(
             "budgets/edit_line_item.html",
             submission=submission,
@@ -565,6 +649,8 @@ def budgets_edit_line_item(submission_id, item_id):
             accounts=_postable_accounts(),
             known_activities=_known_activities(),
             form=form,
+            department_reference=department_reference,
+            reference_limits=reference_limits,
         ), status
 
     if request.method == "GET":

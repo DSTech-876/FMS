@@ -18,7 +18,7 @@
 
 <section class="card">
   {{ line_item_form(url_for('web.budgets_edit_line_item', submission_id=submission.id, item_id=item.id), accounts, form,
-                    known_activities, 'Save changes', month_names, editing=True) }}
+                    known_activities, 'Save changes', month_names, reference_limits, editing=True) }}
   <p class="hint"><a href="{{ url_for('web.budgets_detail', submission_id=submission.id) }}">Cancel</a> and keep the line item as it is.</p>
 </section>
 {% endblock %}

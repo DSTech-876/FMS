@@ -7,6 +7,15 @@
 <p class="muted">For {{ current_user.branch.name }}. You'll add line items on the next page, then submit it to the Director, Finance &amp; Accounts.</p>
 
 <section class="card">
+  {% if department_reference and form.period.startswith('yearly:') %}
+  <div class="alert alert-info" role="status"><div>
+    Department reference for FY {{ department_reference.fiscal_year }} is loaded. Branch yearly allocations are checked against its account-by-account ceilings when submitted.
+  </div></div>
+  {% elif form.period.startswith('yearly:') %}
+  <div class="alert alert-warning" role="status"><div>
+    No department reference is loaded for this fiscal year. Ask an administrator to import the department's yearly cash-flow workbook before submitting.
+  </div></div>
+  {% endif %}
   <form method="post" action="{{ url_for('web.budgets_new') }}" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div>
