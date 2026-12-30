@@ -105,13 +105,16 @@ def _versioned_static_url(filename: str) -> str:
 
 def _department_budget_schema_ready() -> bool:
     inspector = inspect(db.engine)
-    return all(
-        inspector.has_table(table_name)
-        for table_name in (
-            "department_budget_references",
-            "department_budget_reference_lines",
-        )
-    )
+    for model in (DepartmentBudgetReference, DepartmentBudgetReferenceLine):
+        table = model.__table__
+        if not inspector.has_table(table.name):
+            return False
+        existing_columns = {
+            column["name"] for column in inspector.get_columns(table.name)
+        }
+        if not {column.name for column in table.columns}.issubset(existing_columns):
+            return False
+    return True
 
 
 @bp.errorhandler(400)

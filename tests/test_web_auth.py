@@ -393,6 +393,27 @@ def test_admin_branches_page_handles_missing_budget_reference_migration(
     assert b"latest migrations" in web.get(resp.location).data
 
 
+def test_admin_branches_page_handles_incomplete_budget_reference_schema(
+    web, db, users, branches
+):
+    from sqlalchemy import text
+    from fms.models import DepartmentBudgetReference, DepartmentBudgetReferenceLine
+
+    web_login(web, "admin")
+    DepartmentBudgetReferenceLine.__table__.drop(db.engine)
+    DepartmentBudgetReference.__table__.drop(db.engine)
+    db.session.execute(
+        text("CREATE TABLE department_budget_references (id INTEGER PRIMARY KEY)")
+    )
+    db.session.commit()
+
+    resp = web.get("/admin/branches")
+
+    assert resp.status_code == 200
+    assert b"HRM&amp;A" in resp.data
+    assert b"Yearly ceiling imports are unavailable" in resp.data
+
+
 def test_admin_can_import_department_yearly_reference(web, db, users, branches):
     from io import BytesIO
     import openpyxl
